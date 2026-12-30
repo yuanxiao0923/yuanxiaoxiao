@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "_readme": [
+    "场景联动控制坐姿与场景手势，互动动作控制日常、触摸和聊天。",
+    "键盘、手柄、麦克风由客户端按手臂长度生成，不需要额外资源。",
+    "prop 留空可隐藏相应道具。"
+  ],
+  "poll_seconds": 1.0,
+  "release_after_seconds": 20.0,
+  "idle_gesture_seconds": 45.0,
+  "presets": {
+    "devtool": {
+      "label": "编程",
+      "animation": {
+        "sit": true,
+        "talk": false,
+        "dance": false
+      },
+      "prop": "keyboard",
+      "expression": "Fun",
+      "placeholder": false
+    },
+    "office": {
+      "label": "办公",
+      "animation": {
+        "sit": true,
+        "talk": false,
+        "dance": false
+      },
+      "prop": "keyboard",
+      "expression": "Joy",
+      "placeholder": false
+    },
+    "media": {
+      "label": "音乐律动",
+      "animation": {
+        "sit": false,
+        "talk": false,
+        "dance": false
+      },
+      "prop": "microphone",
+      "expression": "Joy",
+      "placeholder": false
+    },
+    "game": {
+      "label": "游戏",
+      "animation": {
+        "sit": false,
+        "talk": false,
+        "dance": false
+      },
+      "prop": "controller",
+      "expression": "Fun",
+      "placeholder": false
+    },
+    "chat": {
+      "label": "聊天",
+      "animation": {
+        "sit": false,
+        "talk": true,
+        "dance": false
+      },
+      "prop": null,
+      "expression": "Joy",
+      "placeholder": false
+    },
+    "browser": {
+      "label": "阅读",
+      "animation": {
+        "sit": false,
+        "talk": false,
+        "dance": false
+      },
+      "prop": null,
+      "expression": "",
+      "placeholder": false
+    },
+    "other": {
+      "label": "闲暇",
+      "animation": {
+        "sit": false,
+        "talk": false,
+        "dance": false
+      },
+      "prop": null,
+      "expression": "",
+      "placeholder": false
+    }
+  }
+}

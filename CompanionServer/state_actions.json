@@ -1,0 +1,132 @@
+{
+  "enabled": true,
+  "idle_seconds": 180,
+  "active_idle_seconds": 45,
+  "poll_hint_seconds": 5,
+  "states": {
+    "idle": {
+      "match": {
+        "kind": "idle"
+      },
+      "actions": [
+        {
+          "type": "voice",
+          "category": "idle",
+          "lines": [
+            "今天怎么样？",
+            "要不要聊会儿？",
+            "我一直都在哦。"
+          ]
+        },
+        {
+          "type": "expression",
+          "expression": "Joy"
+        }
+      ]
+    },
+    "typing": {
+      "match": {
+        "kind": "app",
+        "apps": [
+          "Code",
+          "vscode",
+          "Typora",
+          "WINWORD",
+          "notepad",
+          "Obsidian"
+        ]
+      },
+      "actions": [
+        {
+          "type": "voice",
+          "category": "devtool",
+          "lines": [
+            "写什么呢，这么认真？",
+            "加油，我陪着你。"
+          ]
+        },
+        {
+          "type": "expression",
+          "expression": "Fun"
+        }
+      ]
+    },
+    "browsing": {
+      "match": {
+        "kind": "app",
+        "apps": [
+          "chrome",
+          "msedge",
+          "firefox"
+        ]
+      },
+      "actions": [
+        {
+          "type": "voice",
+          "category": "browser",
+          "lines": [
+            "看到什么好玩的啦？",
+            "别刷太久哦。"
+          ]
+        }
+      ]
+    },
+    "gaming": {
+      "match": {
+        "kind": "app",
+        "apps": [
+          "steam",
+          "League of Legends",
+          "GenshinImpact",
+          "cs2",
+          "minecraft"
+        ]
+      },
+      "actions": [
+        {
+          "type": "voice",
+          "category": "game",
+          "lines": [
+            "打得怎么样？",
+            "需要我加油吗？"
+          ]
+        },
+        {
+          "type": "expression",
+          "expression": "Fun"
+        }
+      ]
+    },
+    "chatting": {
+      "match": {
+        "kind": "app",
+        "apps": [
+          "WeChat",
+          "QQ",
+          "DingTalk",
+          "WeChat.exe"
+        ]
+      },
+      "actions": [
+        {
+          "type": "voice",
+          "category": "chat",
+          "lines": [
+            "在跟谁聊天呀？",
+            "记得想我哦。"
+          ]
+        }
+      ]
+    }
+  },
+  "default_state": "idle",
+  "fallback": {
+    "enabled": true,
+    "lines": [
+      "嗯，我在。",
+      "一直都在哦。"
+    ],
+    "category": "idle"
+  },
+  "cooldown_seconds": 90
+}
