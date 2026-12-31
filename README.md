@@ -1,37 +1,75 @@
-# 元宵桌宠 · 语音服务与 Unity 源码快照
+# 元宵桌宠 · Yuanxiao
 
-这是元宵桌宠 Windows 版的私有源码快照。当前版本包括统一设置面板、跳过启动图、SenseVoice 识别、GPT-SoVITS 合成、流式分段回复和可关闭的语音弹幕。项目基于 MateEngine，原始版权和许可见 LICENSE.md、NOTICE.txt 和第三方许可文件。
+[![Windows CI 和自动打包](https://github.com/yuanxiao0923/yuanxiaoxiao/actions/workflows/ci-cd.yml/badge.svg?branch=main)](https://github.com/yuanxiao0923/yuanxiaoxiao/actions/workflows/ci-cd.yml)
 
-## 项目结构
+基于 MateEngine 的 Windows 桌面伙伴。元宵可以响应唤醒词，显示语音弹幕，根据人设与上下文对话，也能在确认后打开本机应用。客户端由 Unity 驱动，语音识别使用 SenseVoice，语音合成通过本地网关连接 GPT-SoVITS。
 
-- Assets 下可直接查看桌宠互动、动作、唤醒反馈、界面和编辑器脚本。
-- UnitySupportSources.tar.xz 保存其余 Unity 源码、着色器、场景与配套元数据。请在空目录中解压后按相对路径合并。SHA-256 为 e066ce9577091202e1fdac618362349b8ed0d9bc4000f007d9b71fa3bb829dab。
-- CompanionServer 包括本地唤醒、SenseVoice 识别、Silero 人声检测、应用搜索与确认、语音网关和回归测试。
-- GPU/rx7800 是 AMD 推理适配脚本和 GPT-SoVITS 配置示例。VoiceServer 和 packaging 保留辅助代码。
-- Packages 和 ProjectSettings 保留 Unity 项目配置。
+**下载前请确认用途。** 想试用对话和语音服务，可以下载 Windows 服务包。想在桌面显示角色，需要另外准备 Unity 客户端和有使用授权的角色。当前公开仓库不附带私人音色、角色模型或预编译客户端。
 
-## 恢复与测试
+## 从哪里开始
 
-这是源码快照。独立运行需要另行准备授权的角色、美术资源、Unity 插件、外部 GPT-SoVITS 环境和语音权重。Unity 版本见 ProjectSettings/ProjectVersion.txt。
+| 目标 | 入口 |
+| --- | --- |
+| 运行本地服务 | [最近的自动构建](https://github.com/yuanxiao0923/yuanxiaoxiao/actions/workflows/ci-cd.yml) · [安装说明](ci/WINDOWS.md) |
+| 修改角色互动、动作和设置 | [交互脚本](Assets/MATE%20ENGINE%20-%20Scripts) · [动画](Assets/MATE%20ENGINE%20-%20Animations) · [场景](Assets/MATE%20ENGINE%20-%20Scenes) |
+| 修改语音与应用控制 | [CompanionServer](CompanionServer) · [语音控制](CompanionServer/VOICE_CONTROL.md) · [应用动作](CompanionServer/APP_MOTIONS.md) |
+| 查看工程依赖 | [Unity 依赖清单](ci/unity-dependencies.txt) · [语音模型清单](ci/voice-models.txt) · [GPU 适配](GPU/rx7800) |
 
-将 CompanionServer/.env.example 复制为本地 .env 后填写自己的配置。按实际位置调整启动脚本中的路径，准备 models 目录，在本机设置唤醒词、TTS_REF_AUDIO 和 TTS_PROMPT_TEXT。用个人录音时请确保授权。人设、对话、密钥、机器录音设备、应用别名及用户数据不随仓库提供。
+## 运行 Windows 服务
 
-唤醒回应使用本地文件 `CompanionServer/wake_yx1230.wav`，内容为「我在呢」。仓库不包含私人声音文件。恢复时请在本机放入授权音色合成的单声道 32000 Hz、16 位 PCM WAV，时长小于 2 秒。缺少文件时仍可识别指令，但不会播放唤醒回应，自动测试使用临时生成的音频。可在「语音设置 → 朗读与待机 → 语音弹幕」单独关闭文字显示。
+1. 打开上方自动构建页面，选择一次成功的 main 构建，在 Artifacts 下下载 Yuanxiao 文件。解压外层包，再解压文件名以 `windows-x64-services.zip` 结尾的服务包。
+2. 安装 Python 3.12 x64，在解压目录双击 `install.cmd`。脚本使用随包提供的离线依赖，首次安装会生成 `CompanionServer/.env`。
+3. 编辑本机的 `.env`。先用 `LLM_PROVIDER=mock` 检查流程，或按[配置示例](CompanionServer/.env.example)填写自己的服务商和密钥。
+4. 双击 `start.cmd`，访问[对话服务健康检查](http://127.0.0.1:8766/health)和[语音网关健康检查](http://127.0.0.1:8765/health)。这两个接口可用后，还需要配置以下模型才能完成语音对话。
 
-使用 Python 3.12，在 CompanionServer 中安装 requirements.txt 所列依赖后运行 `python -m unittest discover -s tests -v`。完整检测需要 Windows 和相应的设备、运行库。
+### 配置唤醒、识别与合成
+
+- 识别使用 sherpa-onnx 的 Zipformer 中文关键词模型、SenseVoice int8 模型及可选的 Silero VAD。按[文件清单](ci/voice-models.txt)将文件放到 `CompanionServer/models` 下。清单里的路径相对于 models 目录。
+- 使用自己的 GPT-SoVITS 推理环境，在本机启动 API 服务。对话服务目录的 `.env` 可配置 `GPT_SOVITS_URL`（默认 `http://127.0.0.1:9880`）、`TTS_REF_AUDIO` 和对应的参考文本 `TTS_PROMPT_TEXT`。修改后重启服务。
+- 唤醒时播放的「我在呢」使用 `CompanionServer/wake_yx1230.wav`，请准备有授权的单声道 32 kHz、16 位 PCM WAV，时长小于两秒。缺少该文件时仍可识别指令。在「语音设置 → 朗读与待机 → 语音弹幕」可单独切换弹幕显示。
+
+## 构建 Unity 桌宠
+
+工程使用 [Unity 6000.2.6f2](ProjectSettings/ProjectVersion.txt) 和 Windows x64 构建支持。脚本、场景、动画、UI、着色器、Packages 与 ProjectSettings 已按 Unity 目录结构存放，无需再解压旧的源码归档。
+
+先准备自己有权使用的外部资源。依赖清单以 [Mate-Engine 对照版本](https://github.com/shinyflvre/Mate-Engine/tree/73166684665d247241215421039722940f141693) 中与开发环境内容一致的文件为准。使用原始字节，避免自动换行转换。以下示例在仓库根目录执行，需要 Python 3.12。将示例路径换成本机目录，Unity 来源目录下应直接包含 Assets。
+
+~~~powershell
+py -3.12 ci/restore.py unity --source "D:\Licensed\Mate-Engine" --check
+py -3.12 ci/restore.py unity --source "D:\Licensed\Mate-Engine"
+py -3.12 ci/restore.py unity --check
+~~~
+
+恢复工具先校验所有列出的依赖，发现缺失或不同版本时会停止，不会覆盖已有文件。工具只读取本机指定目录，不会下载第三方插件或替你取得授权。清单校验不涵盖个人角色、专用编辑器扩展、语音权重和可选的原生推理库。
+
+1. 用 Unity Hub 打开仓库根目录，等待 Package Manager 安装依赖。按需补齐有授权的插件和角色，检查 Console 中的缺失引用。
+2. 打开 `Assets/MATE ENGINE - Scenes/Mate Engine Main.unity`，检查角色引用、动作控制器和本地服务连接。
+3. 运行菜单 `MateEngine → Build Windows (One Click)`。成功后从 `Builds/Windows/MateEngineX.exe` 启动。构建逻辑见 [OneClickWindowsBuild.cs](Assets/Editor/OneClickWindowsBuild.cs)。
+
+### 开发环境语音测试
+
+若已有对应识别模型，可从本机导入。下面的模型导入命令要求清单中的 7 个文件全部匹配。仅运行模拟测试时可以跳过第一行。
+
+~~~powershell
+py -3.12 ci/restore.py voice --source "D:\Licensed\models"
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r ci/windows-py312.lock
+Set-Location CompanionServer
+..\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+~~~
 
 
 ## 自动测试与打包
 
 在 [Actions](https://github.com/yuanxiao0923/yuanxiaoxiao/actions/workflows/ci-cd.yml) 查看运行结果。合并请求执行 Windows 语法检查、依赖检查和模拟设备回归测试。推送到 main、推送 v 开头的标签，或手动执行 Run workflow 时，测试通过后自动打包。下载页面底部的 Yuanxiao 构件，保留期为 14 天。只有推送版本标签（如 v1.0.0）才会创建 Release 草稿。正式发布需要仓库维护者审核。已有同名 Release 时不会覆盖。
 
-- source.zip 包含当前提交的源码，保留 UnitySupportSources.tar.xz。
+- source.zip 包含当前提交的源码，可直接浏览 Unity 文件，不包含本地导入的外部依赖。
 - windows-x64-services.zip 包含本地对话服务、语音网关、离线 Python 依赖和启动脚本。需要 Python 3.12 x64。安装说明见 [WINDOWS.md](ci/WINDOWS.md)。
 - SHA256SUMS.txt 记录每个 ZIP 的 SHA-256。构件上传前会重新解压服务包，验证离线安装和两个健康检查接口。
 
 ### 可选的 Windows 桌宠包
 
-仓库缺少完整 Unity 资源，不在公共执行器编译角色。若有可公开分发的 Windows x64 客户端，可把已审核的 Unity 输出目录内容压成 UnityPlayer.zip，根目录必须有 MateEngineX.exe、MateEngineX_Data、UnityPlayer.dll 和 MonoBleedingEdge。在本仓库名为 unity-player 的 Release 中提供该文件，并设置 Actions 仓库变量 UNITY_PLAYER_SHA256 为 ZIP 的完整 SHA-256。配置后 CD 将额外生成 windows-x64-desktop.zip。校验失败会终止打包。更换 C# 脚本、场景或项目设置后需重新构建客户端并更新哈希。切勿上传未授权角色、音色、密钥或本机数据。
+公共构建仅测试服务和打包文件，不会编译 Unity 工程。若有可公开分发的 Windows x64 客户端，可把已审核的 Unity 输出目录内容压成 UnityPlayer.zip，根目录必须有 MateEngineX.exe、MateEngineX_Data、UnityPlayer.dll 和 MonoBleedingEdge。在本仓库名为 unity-player 的 Release 中提供该文件，并设置 Actions 仓库变量 UNITY_PLAYER_SHA256 为 ZIP 的完整 SHA-256。配置后 CD 将额外生成 windows-x64-desktop.zip。校验失败会终止打包。更换 C# 脚本、场景或项目设置后需重新构建客户端并更新哈希。切勿上传未授权角色、音色、密钥或本机数据。
 
 ### Windows 本地复现
 
@@ -44,3 +82,9 @@ py -3.12 ci/smoke.py dist
 ~~~
 
 本地需要完整语音回归时，在 CompanionServer/models 准备 KWS、SenseVoice 和 Silero 文件并设置 YX_REAL_MODELS=1。默认测试以替身验证设备和关键词切换逻辑，未提供 Silero 时跳过其噪声测试。
+
+## 许可与隐私
+
+本项目基于 [Mate-Engine](https://github.com/shinyflvre/Mate-Engine)。原始版权归 Johnson Jason 及贡献者所有。请阅读 [LICENSE.md](LICENSE.md)、[NOTICE.txt](NOTICE.txt) 和[第三方许可](Thirt%20Party%20Licenses)，遵守原项目非商业使用与分发要求。请勿重新分发原项目的受限默认角色。
+
+提交或分享前请核对文件清单。保留本地配置、密钥、人设、聊天记录、参考录音、训练权重和受限插件在本机，不要将导入过外部依赖的工作目录直接压缩公开。
