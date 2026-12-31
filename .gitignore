@@ -48,3 +48,6 @@ UserSettings/
 .workbuddy/
 ExportedMods/
 Assets/StreamingAssets/
+/dist/
+/wheels/
+/player/

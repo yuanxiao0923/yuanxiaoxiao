@@ -1,9 +1,21 @@
-import unittest, threading, queue
+import unittest, threading, queue, tempfile, wave
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 import numpy as np
 import voice_io as io
 
 class Captions(unittest.TestCase):
+    def setUp(self):
+        # Exercise the real WAV reader without copying a personal voice into CI.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.wav = Path(tmp.name) / "wake_yx1230.wav"
+        data = np.random.default_rng(123).integers(-9000, 9000, 32000, dtype="<i2")
+        with wave.open(str(self.wav), "wb") as stream:
+            stream.setparams((1, 2, 32000, 0, "NONE", "NONE"))
+            stream.writeframes(data.tobytes())
+        self.enterContext(patch.object(io, "_BASE", tmp.name))
+
     def test_remove_echo_and_keep_command(self):
         ack = io._load_ack()
         ref = ack[:(len(ack)//2)*2].reshape(-1,2).mean(axis=1)
@@ -34,8 +46,7 @@ class Captions(unittest.TestCase):
         import sounddevice as sd
         from contextlib import nullcontext
         import httpx
-        from pathlib import Path
-        wav=Path(io.__file__).with_name("wake_yx1230.wav").read_bytes()
+        wav=self.wav.read_bytes()
         seen=[]
         with patch.object(io,"_set"),patch.object(io,"_restart",threading.Event()), \
              patch.object(httpx,"stream",return_value=nullcontext(httpx.Response(200,content=wav))), \
@@ -51,8 +62,7 @@ class Captions(unittest.TestCase):
         import sounddevice as sd
         from contextlib import nullcontext
         import httpx
-        from pathlib import Path
-        wav=Path(io.__file__).with_name("wake_yx1230.wav").read_bytes()
+        wav=self.wav.read_bytes()
         seen=[]
         out=MagicMock()
         out.__enter__.return_value.write.side_effect=lambda data:seen.append(io.caption()['text'])

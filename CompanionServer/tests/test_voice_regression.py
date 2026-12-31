@@ -1,8 +1,9 @@
 """Run from CompanionServer: python -m unittest discover -s tests -v
-Uses simulated devices, a temporary config and local model files. No live microphone.
+Uses simulated devices and temporary config. Set YX_REAL_MODELS=1 for integration tests.
 """
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import time
@@ -51,6 +52,16 @@ class VoiceTest(unittest.TestCase):
         p = patch.dict(sys.modules, sounddevice=self.sd)
         p.start()
         self.addCleanup(p.stop)
+        if os.getenv("YX_REAL_MODELS") != "1":
+            # Keep the actual lifecycle and keyword invalidation logic in the test.
+            def fake_spotter(**kwargs):
+                spotter = MagicMock()
+                spotter.is_ready.return_value = False
+                return spotter
+            self.enterContext(patch.object(io.sherpa_onnx, "KeywordSpotter", fake_spotter))
+            self.enterContext(patch.object(io.sherpa_onnx, "OfflineRecognizer", MagicMock()))
+            self.enterContext(patch.object(io.sherpa_onnx, "text2token",
+                              lambda words, *_: [["a"] for word in words]))
         self.addCleanup(self.shutdown)
 
     def shutdown(self):

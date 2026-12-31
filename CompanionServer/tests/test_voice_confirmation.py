@@ -16,6 +16,8 @@ class Confirm(unittest.TestCase):
                   patch.multiple(io,_state=dict(io._state),_asr=MagicMock())):
             m.start()
             self.addCleanup(m.stop)
+        from contextlib import nullcontext
+        self.enterContext(patch.object(io, "_voice_turn", nullcontext))
         io._restart.clear()
 
     def run_turn(self, answer, playback=True):
