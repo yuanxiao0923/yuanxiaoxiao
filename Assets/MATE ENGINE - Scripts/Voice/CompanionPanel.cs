@@ -9,13 +9,7 @@ using UnityEngine.EventSystems;
 
 namespace MateEngine.Companion
 {
-    /// <summary>
-    /// 陪伴对话面板。运行时挂进原生主菜单 Canvas，风格与机制与原生一致：
-    /// - 深色圆角卡片 + 蓝色圆角按钮 + 底部页签（对话 / 设置 / 密钥）
-    /// - 注册进 MenuActions：F1 关闭、打开时阻止桌宠移动
-    /// - 入口按钮加进原生底部按钮栏（与「模型 / VRM/ME / 重置」同排）
-    /// 不修改场景文件，零 GUID 风险；服务全部走本地 CompanionServer。
-    /// </summary>
+    /// <summary>共享的对话与设置面板，使用独立 Canvas，支持从原生菜单切换。</summary>
     public class CompanionPanel : MonoBehaviour
     {
         [Header("本机偏好")]
@@ -27,27 +21,30 @@ namespace MateEngine.Companion
         public string voiceGatewayUrl = "http://127.0.0.1:8765";
         public int maxBubbles = 60;
 
-        // 原生风格配色（贴近主菜单）
-        static readonly Color32 CardBg = new Color32(24, 27, 38, 246);
-        static readonly Color32 InnerBg = new Color32(34, 38, 52, 255);
-        static readonly Color32 FieldBg = new Color32(48, 53, 70, 255);
-        static readonly Color32 BtnBlue = new Color32(78, 102, 158, 255);
-        static readonly Color32 BtnActive = new Color32(102, 134, 205, 255);
-        // 页签专用：选中/未选中差异拉大，一眼能看出当前页
-        static readonly Color32 TabIdle = new Color32(54, 68, 104, 255);
-        static readonly Color32 TabActive = new Color32(116, 156, 240, 255);
-        static readonly Color32 TextMain = new Color32(236, 239, 247, 255);
-        static readonly Color32 TextSub = new Color32(158, 168, 190, 255);
+        static readonly Color32 CardBg = new Color32(19, 24, 37, 255);
+        static readonly Color32 InnerBg = new Color32(29, 36, 53, 255);
+        static readonly Color32 FieldBg = new Color32(18, 24, 38, 255);
+        static readonly Color32 BtnBlue = new Color32(49, 61, 86, 255);
+        static readonly Color32 BtnActive = new Color32(59, 102, 157, 255);
+        static readonly Color32 TabIdle = CardBg;
+        static readonly Color32 TabActive = new Color32(38, 67, 78, 255);
+        static readonly Color32 Accent = new Color32(130, 227, 204, 255);
+        static readonly Color32 TextMain = new Color32(242, 246, 255, 255);
+        static readonly Color32 TextSub = new Color32(177, 192, 215, 255);
+        static readonly Vector2 TL = new Vector2(0,1);
+        static readonly Vector2 Middle = new Vector2(.5f,.5f);
+        Text heading;
+        static readonly string[] titles = { "对话", "角色人设", "互动设置", "模型连接", "语音设置" };
 
         static readonly string[] QuickIds =
         {
             "deepseek", "dashscope", "ark", "moonshot",
-            "zhipu", "minimax", "ollama", "mock"
+            "zhipu", "minimax", "ollama"
         };
         static readonly string[] QuickNames =
         {
             "DeepSeek", "通义千问", "豆包", "Kimi",
-            "智谱", "MiniMax", "本地模型", "模拟"
+            "智谱", "MiniMax", "本地模型"
         };
 
         private CompanionBridge bridge;
@@ -76,9 +73,7 @@ namespace MateEngine.Companion
         private readonly List<RectTransform> bubbles = new List<RectTransform>();
         private Text authStatusText;
         private Button authButton;
-        private Text reactionStatusText;
         private Text voiceStatusText;
-        private Text stateSenseStatusText;
         private Text idleVoiceStatusText;
         private InputField idleIntervalField;
         private bool enableIdleVoice;
@@ -92,6 +87,7 @@ namespace MateEngine.Companion
         private InputField wakeField;
         private Text appIndexText;
         private bool enableVoiceControl;
+        string previousMicStatus;
         private string lastVoicePanelText = "";
 
         private Font font;
@@ -163,9 +159,7 @@ namespace MateEngine.Companion
             bridge.OnError += OnError;
             bridge.enableProactive = enableProactive;
 
-            var host = FindNativeCanvas();
-            Transform parent = host != null ? host.transform : transform;
-            if (host == null)
+            Transform parent;
             {
                 var c = new GameObject("CompanionCanvas", typeof(RectTransform), typeof(Canvas),
                     typeof(CanvasScaler), typeof(GraphicRaycaster));
@@ -180,12 +174,11 @@ namespace MateEngine.Companion
             }
 
             BuildCard(parent);
-            // 启动默认隐藏：只有主动点击入口（环形 chat 按钮 / 星星按钮 / 陪伴对话按钮）才打开聊天界面
+            // 启动默认隐藏。
             cardGo.SetActive(false);
             RegisterNativeMenu();
             AddNativeEntryButton();
             TakeoverChatButton();
-            TakeoverStarToggle();
             SelectPage(0);
 
             LoadPersonas();
@@ -230,20 +223,6 @@ namespace MateEngine.Companion
 
         // ---------------- 原生 Canvas / 菜单机制 ----------------
 
-        Canvas FindNativeCanvas()
-        {
-            var canvases = FindObjectsByType<Canvas>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-            foreach (var c in canvases)
-            {
-                foreach (var t in c.GetComponentsInChildren<Transform>(true))
-                {
-                    if (t.name == "VRMModel" || t.name == "ResetButton" || t.name == "Models")
-                        return c;
-                }
-            }
-            return null;
-        }
-
         void RegisterNativeMenu()
         {
             var ma = FindFirstObjectByType<MenuActions>();
@@ -253,33 +232,74 @@ namespace MateEngine.Companion
             ma.menuEntries.Add(new MenuEntry { menu = cardGo, blockMovement = true });
         }
 
+        GameObject nativeSettings;
         void AddNativeEntryButton()
         {
-            Transform bar = null;
-            foreach (var btn in FindObjectsByType<Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+            var canvas=FindObjectsByType<Canvas>(FindObjectsInactive.Include,FindObjectsSortMode.None)
+                .FirstOrDefault(c=>c.name=="SettingsMenuCanvas");
+            if(!canvas)return;
+            var outer=canvas.transform.Find("OuterMenu");
+            if(!outer || outer.Find("CompanionEntry"))return;
+            nativeSettings=canvas.gameObject;
+            var header=outer.Find("HeaderToggles");
+            var body=canvas.transform.Find("Main Menu/Viewport/Content");
+            var menu=body?.Find("MenuPanel/Main Menu");
+            var layout=body?.GetComponent<VerticalLayoutGroup>();
+            void Style(Image target,Color color)
             {
-                if (btn.name == "ResetButton") { bar = btn.transform.parent; break; }
+                if(!target)return;
+                target.material=null;
+                target.sprite=roundSprite;
+                target.type=Image.Type.Sliced;
+                target.color=color;
             }
-            if (bar == null) return;
-            if (bar.Find("CompanionEntry") != null) return;
-
-            var r = Rect("CompanionEntry", bar, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                Vector2.zero, new Vector2(150, 60), new Vector2(0.5f, 0.5f));
-            var img = MakeImage(r, BtnBlue);
-            var b = r.gameObject.AddComponent<Button>();
-            b.targetGraphic = img;
-            var t = Text("Label", r, "陪伴对话", 20, TextAnchor.MiddleCenter);
-            Stretch(t.rectTransform);
-            t.color = TextMain;
-            b.onClick.AddListener(ToggleCard);
-        }
-
-        void ToggleCard()
-        {
-            if (cardGo == null) return;
-            bool open = !cardGo.activeSelf;
-            cardGo.SetActive(open);
-            if (open) bridge.LoadHistory(RebuildHistory);
+            Style(outer.GetComponent<Image>(),CardBg);
+            outer.Find("Particles")?.gameObject.SetActive(false);
+            header?.Find("Discord")?.gameObject.SetActive(false);
+            header?.Find("BloomFX Toggle")?.gameObject.SetActive(false);
+            foreach(string name in new[]{"Trail Toggle","Resize Window"})
+            {
+                var icon=header?.Find(name);
+                if(icon)icon.localPosition-=new Vector3(60,0,0);
+            }
+            void Open(int index)
+            {
+                nativeSettings.SetActive(false);
+                PlaceCard();
+                cardGo.SetActive(true);
+                SelectPage(index);
+            }
+            ActionButton(outer,"CompanionEntry","互动设置",250,32,114,52,()=>Open(2));
+            ActionButton(outer,"VoiceEntry","语音设置",374,32,114,52,()=>Open(4));
+            ActionButton(cardRoot,"Desktop","桌宠设置",14,520,144,44,()=>{
+                cardGo.SetActive(false);
+                nativeSettings.SetActive(true);
+            });
+            if(!menu || !layout)return;
+            var bg=menu.Find("Category Background");
+            var obsolete=new[]{menu.Find("= AI"),menu.Find("= DEBUG"),bg?.Find("Image (10)"),bg?.Find("Image (11)")};
+            if(obsolete.Any(t=>!t))return;
+            foreach(Transform tile in bg)
+            {
+                var img=tile.GetComponent<Image>();
+                Style(img,InnerBg);
+            }
+            var info=header?.Find("Model Info");
+            var oldTitle=menu.Find("TitleText");
+            if(oldTitle)oldTitle.gameObject.SetActive(false);
+            var title=Label(menu,"桌宠设置",0,0,300,52,28,TextMain);
+            title.fontStyle=FontStyle.Bold;
+            if(oldTitle){title.rectTransform.pivot=Middle;title.transform.localPosition=oldTitle.localPosition+new Vector3(-50,0,0);}
+            ActionButton(outer,"PersonaEntry","人设",498,32,86,52,()=>Open(1));
+            if(info)info.gameObject.SetActive(false);
+            // Remove the obsolete AI and developer sections together with their backgrounds.
+            foreach(var section in obsolete)
+            {
+                section.gameObject.SetActive(false);
+                Destroy(section.gameObject);
+            }
+            layout.padding=new RectOffset(layout.padding.left,layout.padding.right,layout.padding.top,
+                                          Mathf.Max(0,layout.padding.bottom-1044));
         }
 
         // ---------------- 原生入口接管 ----------------
@@ -288,6 +308,7 @@ namespace MateEngine.Companion
         public void OpenChat()
         {
             if (cardGo == null) return;
+            PlaceCard();
             cardGo.SetActive(true);
             SelectPage(0);
             if (bridge != null) bridge.LoadHistory(RebuildHistory);
@@ -297,6 +318,7 @@ namespace MateEngine.Companion
         public void OpenKey()
         {
             if (cardGo == null) return;
+            PlaceCard();
             cardGo.SetActive(true);
             SelectPage(3); // 密钥页现为第 4 页
             if (bridge != null) LoadLlmConfig();
@@ -328,41 +350,6 @@ namespace MateEngine.Companion
             }
         }
 
-        /// <summary>
-        /// 把 HeaderToggles 的 BloomFX Toggle（stars 图标，图1/图2 第二个按钮）的
-        /// onValueChanged 接到 OpenKey：点它即进入密钥填写页。原为空占位，无副作用。
-        /// </summary>
-        void TakeoverStarToggle()
-        {
-            Toggle star = null;
-            foreach (var t in FindObjectsByType<Toggle>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-            {
-                if (t.name == "BloomFX Toggle") { star = t; break; }
-            }
-            if (star == null)
-            {
-                // 退而求其次：找 graphic.sprite.name == "stars" 的 Toggle
-                foreach (var t in FindObjectsByType<Toggle>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                {
-                    var img = t.graphic as Image;
-                    if (img != null && img.sprite != null && img.sprite.name == "stars") { star = t; break; }
-                    var timg = t.targetGraphic as Image;
-                    if (timg != null && timg.sprite != null && timg.sprite.name == "stars") { star = t; break; }
-                }
-            }
-            if (star == null) return;
-
-            // 整字段替换，连场景里可能存在的持久调用一起清掉
-            star.onValueChanged = new Toggle.ToggleEvent();
-            star.onValueChanged.AddListener(on =>
-            {
-                if (on) OpenKey();
-            });
-            Debug.Log("[CompanionPanel] 已接管 HeaderToggles 星星按钮 → 密钥填写页");
-        }
-
-        // ---------------- UI 构建 ----------------
-
         void BuildCard(Transform parent)
         {
             cardGo = new GameObject("CompanionCard", typeof(RectTransform));
@@ -370,35 +357,32 @@ namespace MateEngine.Companion
             cardRoot = cardGo.GetComponent<RectTransform>();
             cardRect = cardRoot;
             // 整体缩放而非改 sizeDelta：内部控件全是绝对坐标，缩尺寸会溢出
-            float scale = Mathf.Clamp(PlayerPrefs.GetFloat(PrefCardScale, 0.78f), 0.55f, 1f);
+            float scale = Mathf.Clamp(PlayerPrefs.GetFloat(PrefCardScale, 0.92f), 0.55f, 1f);
             cardRoot.localScale = Vector3.one * scale;
             // 默认停靠右上，避开屏幕中央的角色；位置由拖动持久化
-            float savedX = PlayerPrefs.GetFloat(PrefCardX, 430f);
-            float savedY = PlayerPrefs.GetFloat(PrefCardY, 210f);
+            float savedX = PlayerPrefs.GetFloat(PrefCardX, 0f);
+            float savedY = PlayerPrefs.GetFloat(PrefCardY, 0f);
             SetRect(cardRoot, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(savedX, savedY), new Vector2(680, 640), new Vector2(0.5f, 0.5f));
+                new Vector2(savedX, savedY), new Vector2(844, 584), new Vector2(0.5f, 0.5f));
             var bg = MakeImage(cardRoot, CardBg);
             bg.raycastTarget = true;
 
-            var title = Text("Title", cardRoot, "陪伴对话", 22, TextAnchor.MiddleLeft);
-            SetRect(title.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(18, -8), new Vector2(-70, 40), new Vector2(0.5f, 1));
-            title.color = TextMain;
-            // 标题栏作为拖动把手：拖动面板避开角色，不必缩小内容区
-            title.raycastTarget = true;
-            var dragger = title.gameObject.AddComponent<CardDragger>();
-            dragger.target = cardRoot;
-
-            statusText = Text("Status", cardRoot, "连接本地服务中…", 13, TextAnchor.MiddleLeft);
-            SetRect(statusText.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(18, -44), new Vector2(-70, 24), new Vector2(0.5f, 1));
-            statusText.color = TextSub;
-
-            var close = MakeButton("Close", cardRoot, "×", new Vector2(1, 1), new Vector2(1, 1),
-                new Vector2(-14, -14), new Vector2(36, 36));
-            close.onClick.AddListener(() => cardGo.SetActive(false));
-
-            // pages 索引必须与 tabs 标签顺序严格一一对应（SelectPage(i) 显示 pages[i]）
+            PlaceCard();
+            var mark = Tile(cardRoot,"Mark",22,22,40,40,Accent);
+            Tile(mark,"Pad",10,18,20,14,CardBg);
+            Tile(mark,"Left",6,12,7,9,CardBg);
+            Tile(mark,"Middle",16,7,8,9,CardBg);
+            Tile(mark,"Right",27,12,7,9,CardBg);
+            Label(cardRoot,"元宵",73,20,80,42,24,TextMain).fontStyle=FontStyle.Bold;
+            heading = Label(cardRoot,"",192,15,200,48,24,TextMain);
+            heading.fontStyle=FontStyle.Bold;
+            statusText = Label(cardRoot, "连接本地服务中…",396,15,368,48,14,TextSub,TextAnchor.MiddleRight);
+            var handle = Tile(cardRoot,"Drag",0,0,778,76,Color.clear);
+            handle.GetComponent<Image>().raycastTarget=true;
+            handle.gameObject.AddComponent<CardDragger>().target=cardRoot;
+            ActionButton(cardRoot,"Close","×",784,19,40,40,()=>cardGo.SetActive(false));
+            Label(cardRoot,"陪伴",28,90,110,28,14,TextSub);
+            Label(cardRoot,"偏好设置",28,252,110,28,14,TextSub);
             pages[0] = Page("Conversation", cardRoot);   // 对话
             pages[1] = Page("PersonaEdit", cardRoot);    // 人设
             pages[2] = Page("Settings", cardRoot);       // 设置
@@ -411,29 +395,80 @@ namespace MateEngine.Companion
             BuildKeyPage(pages[3].transform);
             BuildVoicePage(pages[4].transform);
 
-            // 底部页签：5 个按钮以卡片中线对称居中
-            string[] tabs = { "对话", "人设", "设置", "密钥", "语音" };
-            for (int i = 0; i < tabs.Length; i++)
+            for (int i=0;i<titles.Length;i++)
             {
-                var b = MakeButton("Tab_" + tabs[i], cardRoot, tabs[i],
-                    new Vector2(0.5f, 0), new Vector2(0.5f, 0),
-                    new Vector2((i - 2f) * 128, 34), new Vector2(120, 46));
-                b.GetComponent<Image>().color = TabIdle;
-                int idx = i;
-                b.onClick.AddListener(() => SelectPage(idx));
+                int idx=i;
+                var b=ActionButton(cardRoot,"Tab_"+i,titles[i],14,124+i*56+(i>=2?50:0),144,48,()=>SelectPage(idx));
+                var label=b.GetComponentInChildren<Text>();
+                label.fontSize=18;
                 tabButtons.Add(b);
             }
         }
 
+        void PlaceCard()
+        {
+            var host=cardRoot.parent as RectTransform;
+            if(!host || host.rect.width<1 || host.rect.height<1) return;
+            float requested=Mathf.Clamp(PlayerPrefs.GetFloat(PrefCardScale,.92f),.55f,1f);
+            float scale=Mathf.Min(requested, (host.rect.width-12)/844f, (host.rect.height-12)/584f);
+            cardRoot.localScale=Vector3.one*scale;
+            cardRoot.anchoredPosition=Constrain(cardRoot,cardRoot.anchoredPosition);
+        }
+
+        static Vector2 Constrain(RectTransform target,Vector2 pos)
+        {
+            var parent=target.parent as RectTransform;
+            var bounds=(parent.rect.size-target.rect.size*target.localScale.x)*.5f;
+            return new Vector2(Mathf.Clamp(pos.x,-bounds.x,bounds.x),Mathf.Clamp(pos.y,-bounds.y,bounds.y));
+        }
+
         GameObject Page(string name, Transform parent)
         {
-            // 页面内容区底边抬到页签栏之上（卡片 y≈66），底部按钮不再被页签遮挡
-            var r = Rect(name, parent, new Vector2(0, 0), new Vector2(1, 1),
-                Vector2.zero, new Vector2(-24, -148), new Vector2(0.5f, 0.5f));
-            r.anchoredPosition = new Vector2(0, -8);
-            var img = MakeImage(r, InnerBg);
-            img.raycastTarget = false;
-            return r.gameObject;
+            return Tile(parent,name,172,76,656,492,InnerBg).gameObject;
+        }
+
+        RectTransform Tile(Transform parent,string name,float x,float y,float w,float h,Color color)
+        {
+            var r=Rect(name,parent,TL,TL,new Vector2(x,-y),new Vector2(w,h),TL);
+            MakeImage(r,color).raycastTarget=false;
+            return r;
+        }
+
+        Text Label(Transform parent,string value,float x,float y,float w,float h,int size,Color color,
+                   TextAnchor anchor=TextAnchor.MiddleLeft)
+        {
+            var t=Text("Label",parent,value,size,anchor);
+            SetRect(t.rectTransform,TL,TL,new Vector2(x,-y),new Vector2(w,h),TL);
+            t.color=color;
+            t.verticalOverflow=VerticalWrapMode.Truncate;
+            return t;
+        }
+
+        Button ActionButton(Transform parent,string name,string label,float x,float y,float w,float h,UnityAction click)
+        {
+            var b=MakeButton(name,parent,label,TL,TL,new Vector2(x+w/2,-y-h/2),new Vector2(w,h));
+            if(click!=null)b.onClick.AddListener(click);
+            return b;
+        }
+
+        void Switch(Transform page,string title,bool value,float x,float y,float width,Action<bool> changed)
+        {
+            var row=Tile(page,title,x,y,width,44,FieldBg);
+            row.GetComponent<Image>().raycastTarget=true;
+            Label(row,title,14,0,width-78,44,16,TextMain);
+            var track=Tile(row,"Track",width-58,10,44,24,BtnBlue);
+            var dot=Tile(track,"Thumb",3,3,18,18,TextMain);
+            void Paint(bool on)
+            {
+                track.GetComponent<Image>().color=on?Accent:BtnBlue;
+                dot.GetComponent<Image>().color=on?CardBg:TextMain;
+                dot.anchoredPosition=new Vector2(on?23:3,-3);
+            }
+            Paint(value);
+            var toggle=row.gameObject.AddComponent<Toggle>();
+            toggle.targetGraphic=row.GetComponent<Image>();
+            toggle.isOn=value;
+            toggle.onValueChanged.AddListener(v=>{Paint(v);changed(v);});
         }
 
         void BuildConversationPage(Transform page)
@@ -500,82 +535,114 @@ namespace MateEngine.Companion
 
         void BuildSettingsPage(Transform page)
         {
-            string[] keys = { "idle_minutes", "cooldown_minutes", "quiet_hours", "daily_max_proactive", "allowed_apps" };
-            string[] labels = { "空闲分钟", "冷却分钟", "静默时段", "每日上限", "App 白名单" };
-            for (int i = 0; i < keys.Length; i++)
+            Label(page,"动作与反馈",22,10,240,38,18,Accent);
+            appMotionStatusText=Label(page,"",264,10,240,38,14,TextSub,TextAnchor.MiddleRight);
+            var preview=ActionButton(page,"PreviewMotion","预览动作",518,12,116,34,null);
+            preview.onClick.AddListener(() =>
             {
-                var lab = Text("Lab_" + keys[i], page, labels[i], 13, TextAnchor.MiddleLeft);
-                SetRect(lab.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                    new Vector2(14, -14 - i * 36), new Vector2(120, 26), new Vector2(0, 0.5f));
-                lab.color = TextSub;
-                settingsFields[keys[i]] = SettingField(page, "Field_" + keys[i], "", -14 - i * 36);
-            }
-            Checkbox(page, "App 状态监听（需授权）", enableAppWatching, -196, v =>
+                var p = MateEngine.Motion.CompanionPerformance.Instance;
+                if (appMotionStatusText) appMotionStatusText.text = p ? p.Preview() : "请稍后再试";
+            });
+            Switch(page,"跟随应用切换动作",enableAppMotion,22,58,300,v =>
+            {
+                enableAppMotion = v;
+                PlayerPrefs.SetInt("companion.motion.app", v ? 1 : 0);
+                PlayerPrefs.Save();
+                ApplyAppMotion();
+            });
+            Switch(page,"点击互动动作",PlayerPrefs.GetInt("companion.motion.interactive",1)!=0,334,58,300,v =>
+            {
+                MateEngine.Motion.CompanionPerformance.Instance?.Toggle(v);
+                if (appMotionStatusText) appMotionStatusText.text = v ? "互动已开启" : "互动已关闭";
+            });
+            Switch(page,"根据状态自动反应",enableStateSense,22,112,300,v =>
+            {
+                enableStateSense = v;
+                PlayerPrefs.SetInt(PrefStateSense, v ? 1 : 0);
+                PlayerPrefs.Save();
+                if (CompanionStateDriver.Instance != null) CompanionStateDriver.Instance.SetEnabled(v);
+            });
+            Switch(page,"应用变化时显示表情和文字",ProcessListWatcher.Instance!=null && ProcessListWatcher.Instance.enableReaction,334,112,300,
+                v=>ProcessListWatcher.Instance?.SetReactionEnabled(v));
+            Label(page,"应用访问",22,168,160,38,18,Accent);
+            authStatusText=Label(page,"",166,168,330,38,15,TextSub,TextAnchor.MiddleRight);
+            authButton=ActionButton(page,"AuthButton","授权读取",518,170,116,34,OnAuthButton);
+            Label(page,"仅用于识别进程名称，不读取窗口内容或键盘输入。",22,208,612,28,15,TextSub);
+            RefreshAuthStatus();
+            Switch(page,"监听指定应用",enableAppWatching,22,246,300,v =>
             {
                 enableAppWatching = v;
                 PlayerPrefs.SetInt(PrefAppWatch, v ? 1 : 0);
                 PlayerPrefs.Save();
                 ApplyAppWatch();
             });
-            Checkbox(page, "主动触发", enableProactive, -232, v =>
+            Switch(page,"空闲时主动聊天",enableProactive,334,246,300,v =>
             {
                 enableProactive = v;
                 PlayerPrefs.SetInt(PrefProactive, v ? 1 : 0);
                 PlayerPrefs.Save();
                 bridge.enableProactive = v;
             });
-
-            // 读取应用/进程列表权限（应用内授权，非 Windows 系统权限弹窗）
-            var authLabel = Text("AuthLabel", page, "读取应用列表", 13, TextAnchor.MiddleLeft);
-            SetRect(authLabel.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(14, -266), new Vector2(120, 26), new Vector2(0, 0.5f));
-            authLabel.color = TextSub;
-
-            authButton = MakeButton("AuthButton", page, "授权读取", new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(150, -266), new Vector2(120, 32));
-            authButton.onClick.AddListener(OnAuthButton);
-
-            authStatusText = Text("AuthStatus", page, "未授权：不会读取进程列表", 13, TextAnchor.MiddleLeft);
-            SetRect(authStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(282, -266), new Vector2(360, 32), new Vector2(0, 0.5f));
-            authStatusText.color = TextSub;
-
-            var authHint = Text("AuthHint", page,
-                "仅读取进程名（任务管理器同款），不读窗口标题、画面或输入内容", 11, TextAnchor.MiddleLeft);
-            SetRect(authHint.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(16, -294), new Vector2(620, 22), new Vector2(0, 0.5f));
-            authHint.color = TextSub;
-
-            var reactionToggle = Checkbox(page, "应用变化反应（表情 / 文字）",
-                ProcessListWatcher.Instance != null && ProcessListWatcher.Instance.enableReaction,
-                -322, v =>
+            Label(page,"主动聊天规则",22,301,260,38,18,Accent);
+            var rules=Tile(page,"Rules",0,344,656,132,InnerBg);
+            string[] keys={"idle_minutes","cooldown_minutes","daily_max_proactive","quiet_hours","allowed_apps"};
+            string[] captions={"空闲分钟","冷却分钟","每日上限","静默时段","应用名单"};
+            int[] left={22,226,430,22,334};
+            int[] top={0,0,0,54,54};
+            for(int i=0;i<keys.Length;i++)
+            {
+                Label(rules,captions[i],left[i],top[i],82,40,15,TextSub);
+                var field=SettingField(rules,"Field_"+keys[i],"",0);
+                SetRect(field.GetComponent<RectTransform>(),TL,TL,new Vector2(left[i]+80,-top[i]),new Vector2(i<3?110:220,40),TL);
+                if(i<3)field.contentType=InputField.ContentType.IntegerNumber;
+                settingsFields[keys[i]]=field;
+            }
+            Label(page,"应用名用英文逗号分隔，留空使用默认名单",22,444,440,32,14,TextSub);
+            var save=ActionButton(page,"SaveSettings","保存规则",502,442,132,38,null);
+            save.onClick.AddListener(() =>
+            {
+                var vals = new Dictionary<string, string>();
+                foreach (var kv in settingsFields) vals[kv.Key] = kv.Value.text;
+                bridge.SaveSettings(vals, ok =>
                 {
-                    if (ProcessListWatcher.Instance != null) ProcessListWatcher.Instance.SetReactionEnabled(v);
-                    reactionStatusText.text = v ? "反应已开启" : "反应已关闭";
+                    if(ok) ApplyAppWatch();
+                    statusText.text=ok?"规则已保存":"保存失败，请检查输入";
                 });
-            reactionStatusText = Text("ReactionStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(reactionStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(330, -322), new Vector2(280, 24), new Vector2(0, 0.5f));
-            reactionStatusText.color = TextSub;
-            RefreshAuthStatus();
+            });
+        }
 
-            // 语音开关放在 -196/-232 行的右侧空白（x>=330），不占用底部保存按钮区域
-            CheckboxAt(page, "语音朗读（TTS）", enableVoice, 330, -196, 200, v =>
+        /// <summary>语音控制页：唤醒词 / 位置 / 应用登记。麦克风必须由用户手动开启。</summary>
+        void BuildVoicePage(Transform page)
+        {
+            var micPage=Tile(page,"Mic",0,64,656,424,InnerBg);
+            var outputPage=Tile(page,"Playback",0,64,656,424,InnerBg);
+            var listen=ActionButton(page,"MicTab","麦克风与唤醒",22,16,300,42,null);
+            var playback=ActionButton(page,"PlaybackTab","朗读与待机",334,16,300,42,null);
+            void ShowMic(bool show)
+            {
+                micPage.gameObject.SetActive(show);
+                outputPage.gameObject.SetActive(!show);
+                if(!show && enableVoice) CheckSpeech();
+                listen.GetComponent<Image>().color=show?TabActive:FieldBg;
+                playback.GetComponent<Image>().color=show?FieldBg:TabActive;
+                listen.GetComponentInChildren<Text>().color=show?Accent:TextSub;
+                playback.GetComponentInChildren<Text>().color=show?TextSub:Accent;
+            }
+            listen.onClick.AddListener(()=>ShowMic(true));
+            playback.onClick.AddListener(()=>ShowMic(false));
+            page=outputPage;
+            Switch(page,"聊天与点击朗读",enableVoice,22,22,262,v =>
             {
                 enableVoice = v;
                 PlayerPrefs.SetInt(PrefVoice, v ? 1 : 0);
                 PlayerPrefs.Save();
                 ApplyVoice();
             });
-            voiceStatusText = Text("VoiceStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(voiceStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(330, -232), new Vector2(280, 24), new Vector2(0, 0.5f));
-            voiceStatusText.color = TextSub;
-            var voiceTest = MakeButton("VoiceTest", page, "试听", new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(600, -196), new Vector2(90, 30));
+            voiceStatusText=Label(page,"",22,70,612,40,15,TextSub);
+            var voiceTest=ActionButton(page,"VoiceTest","试听音色",502,22,132,44,null);
             voiceTest.onClick.AddListener(() =>
             {
-                if (!enableVoice) { voiceStatusText.text = "请先勾选语音朗读"; return; }
+                if (!enableVoice) { voiceStatusText.text = "请先开启聊天与点击朗读"; return; }
                 var s = CompanionVoiceSink.Instance;
                 if (s == null) { voiceStatusText.text = "语音未初始化"; return; }
                 s.SetCategory(null);
@@ -583,41 +650,25 @@ namespace MateEngine.Companion
                 voiceStatusText.text = "正在试听…";
             });
 
-            // 状态感知：根据空闲 / 输入中 / 指定应用运行自动切换动作。
-            // 映射规则在 CompanionServer/state_actions.json，设置页只提供本机总开关。
-            // 位置放在反应行(-322)下方的独立空白行，避免与授权/提示文字重叠。
-            stateSenseStatusText = Text("StateSenseStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(stateSenseStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(300, -350), new Vector2(340, 24), new Vector2(0, 0.5f));
-            stateSenseStatusText.color = TextSub;
-            stateSenseStatusText.text = enableStateSense ? "已开启：按状态自动反应" : "已关闭";
-            CheckboxAt(page, "状态感知（自动反应）", enableStateSense, 14, -350, 240, v =>
-            {
-                enableStateSense = v;
-                PlayerPrefs.SetInt(PrefStateSense, v ? 1 : 0);
-                PlayerPrefs.Save();
-                if (CompanionStateDriver.Instance != null) CompanionStateDriver.Instance.SetEnabled(v);
-                stateSenseStatusText.text = v ? "已开启：按状态自动反应" : "已关闭";
-            });
-
-            // 待机语音（按当前 App 选台词）+ 触发间隔（写回服务端 voice_interactions.json）
-            // 布局：左侧开关，右侧间隔；刻意避开底部居中的「保存设置」按钮（x≈248..408）
-            CheckboxAt(page, "待机语音（按 App）", enableIdleVoice, 14, -384, 160, v =>
+            Switch(page,"语音弹幕",bridge.CaptionsEnabled,296,22,194,bridge.SetCaptions);
+            Label(page,"待机语音",22,130,340,40,18,Accent);
+            Switch(page,"待机时说话",enableIdleVoice,22,184,300,v =>
             {
                 enableIdleVoice = v;
                 PlayerPrefs.SetInt("companion.idlevoice", v ? 1 : 0);
                 PlayerPrefs.Save();
                 ApplyIdleVoice();
             });
-
-            var intervalLab = Text("Lab_IdleInterval", page, "间隔(秒)", 13, TextAnchor.MiddleLeft);
-            SetRect(intervalLab.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(420, -384), new Vector2(52, 26), new Vector2(0, 0.5f));
-            intervalLab.color = TextSub;
-
-            var intervalBg = Rect("Field_IdleInterval", page, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(474, -384), new Vector2(64, 26), new Vector2(0, 0.5f));
-            MakeImage(intervalBg, FieldBg);
+            Switch(page,"按人设生成待机台词",enableIdleLlm,334,184,300,v =>
+            {
+                enableIdleLlm = v;
+                PlayerPrefs.SetInt("companion.idlellm", v ? 1 : 0);
+                PlayerPrefs.Save();
+                ApplyIdleLlm();
+            });
+            Label(page,"间隔（秒）",22,244,100,40,16,TextSub);
+            var intervalBg=Tile(page,"Field_IdleInterval",128,244,122,40,FieldBg);
+            intervalBg.GetComponent<Image>().raycastTarget=true;
             idleIntervalField = intervalBg.gameObject.AddComponent<InputField>();
             var intervalText = Text("Text", intervalBg, Mathf.RoundToInt(idleIntervalPref).ToString(), 13, TextAnchor.MiddleCenter);
             Stretch(intervalText.rectTransform, new Vector2(-6, -2));
@@ -644,73 +695,13 @@ namespace MateEngine.Companion
                 });
             });
 
-            idleVoiceStatusText = Text("IdleVoiceStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(idleVoiceStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(548, -384), new Vector2(100, 24), new Vector2(0, 0.5f));
-            idleVoiceStatusText.color = TextSub;
-            idleVoiceStatusText.text = enableIdleVoice ? "已开启" : "已关闭";
-
-            // App 类型驱动动作：按当前前台 App 自动切换坐姿/说话/跳舞（旧轮播会关闭）
-            CheckboxAt(page, "场景联动", enableAppMotion, 14, -418, 106, v =>
-            {
-                enableAppMotion = v;
-                PlayerPrefs.SetInt("companion.motion.app", v ? 1 : 0);
-                PlayerPrefs.Save();
-                ApplyAppMotion();
-            });
-            CheckboxAt(page, "互动动作", PlayerPrefs.GetInt("companion.motion.interactive",1)!=0, 156, -418, 108, v =>
-            {
-                MateEngine.Motion.CompanionPerformance.Instance?.Toggle(v);
-                if (appMotionStatusText) appMotionStatusText.text = v ? "互动已开启" : "互动已关闭";
-            });
-            var preview = MakeButton("PreviewMotion",page,"预览动作",new Vector2(0,1),new Vector2(0,1),
-                new Vector2(567,-418),new Vector2(112,29));
-            preview.onClick.AddListener(() =>
-            {
-                var p = MateEngine.Motion.CompanionPerformance.Instance;
-                if (appMotionStatusText) appMotionStatusText.text = p ? p.Preview() : "请稍后再试";
-            });
-            appMotionStatusText = Text("AppMotionStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(appMotionStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(308, -418), new Vector2(184, 24), new Vector2(0, 0.5f));
-            appMotionStatusText.color = TextSub;
-            appMotionStatusText.text = enableAppMotion ? "随前台应用切换" : "使用原生动作";
-
-            // 待机台词：大模型按人设生成 vs 固定台词池
-            Checkbox(page, "AI 生成本人设待机台词", enableIdleLlm, -452, v =>
-            {
-                enableIdleLlm = v;
-                PlayerPrefs.SetInt("companion.idlellm", v ? 1 : 0);
-                PlayerPrefs.Save();
-                ApplyIdleLlm();
-            });
-            idleLlmStatusText = Text("IdleLlmStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(idleLlmStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(320, -452), new Vector2(300, 24), new Vector2(0, 0.5f));
-            idleLlmStatusText.color = TextSub;
-            idleLlmStatusText.text = enableIdleLlm ? "用大模型生成（有预算上限）" : "用台词池";
-
-            var save = MakeButton("SaveSettings", page, "保存设置", new Vector2(0.5f, 0), new Vector2(0.5f, 0),
-                new Vector2(0, 24), new Vector2(160, 40));
-            save.onClick.AddListener(() =>
-            {
-                var vals = new Dictionary<string, string>();
-                foreach (var kv in settingsFields) vals[kv.Key] = kv.Value.text;
-                bridge.SaveSettings(vals, ok => statusText.text = ok ? "设置已保存" : "设置保存失败");
-            });
-        }
-
-        /// <summary>语音控制页：唤醒词 / 位置 / 应用登记。麦克风必须由用户手动开启。</summary>
-        void BuildVoicePage(Transform page)
-        {
-            var hint = Text("VcHint", page,
-                "先说唤醒词，再说命令：「元宵 打开记事本」「元宵 量子纠缠是什么」\n应用不用填路径、查询不用填位置：系统应用列表按名字找，问题直接问已接入的大模型。",
-                12, TextAnchor.UpperLeft);
-            SetRect(hint.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(14, -6), new Vector2(-28, 56), new Vector2(0.5f, 1));
-            hint.color = TextSub;
-
-            Checkbox(page, "开启语音控制（会请求麦克风权限）", enableVoiceControl, -72, v =>
+            idleVoiceStatusText=Label(page,"",264,244,364,40,15,TextSub);
+            idleLlmStatusText=Label(page,"",334,290,300,40,15,TextSub);
+            Label(page,"关闭弹幕只隐藏唤醒和说话时的文字，声音照常播放。",22,342,612,32,15,TextSub);
+            Label(page,"开启朗读后，待机语音才会播放。间隔可设为 10 至 7200 秒。",22,374,612,32,15,TextSub);
+            page=micPage;
+            ShowMic(true);
+            Switch(page,"麦克风语音控制",enableVoiceControl,22,20,285,v =>
             {
                 enableVoiceControl = v;
                 PlayerPrefs.SetInt("companion.voicecontrol", v ? 1 : 0);
@@ -720,25 +711,14 @@ namespace MateEngine.Companion
                 if (voiceCtlStatusText != null)
                     voiceCtlStatusText.text = vc != null ? vc.Status : "组件未就绪";
             });
-            voiceCtlStatusText = Text("VcStatus", page, "", 11, TextAnchor.MiddleLeft);
-            SetRect(voiceCtlStatusText.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(350, -72), new Vector2(280, 26), new Vector2(0, 0.5f));
-            voiceCtlStatusText.color = TextSub;
-
-            var wakeLab = Text("VcLab_Wake", page, "唤醒词", 13, TextAnchor.MiddleLeft);
-            SetRect(wakeLab.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(14, -116), new Vector2(80, 26), new Vector2(0, 0.5f));
-            wakeLab.color = TextSub;
-            wakeField = SettingField(page, "Field_Wake", "", -116);
-
-            // 应用索引状态 + 刷新（装了新软件后点一下）
-            appIndexText = Text("VcAppIndex", page, "正在读取系统应用列表…", 11, TextAnchor.MiddleLeft);
-            SetRect(appIndexText.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(16, -156), new Vector2(-32, 22), new Vector2(0.5f, 1));
-            appIndexText.color = TextSub;
-
+            voiceCtlStatusText=Label(page,"",320,18,314,48,15,TextSub,TextAnchor.MiddleRight);
+            Label(page,"唤醒词",22,82,90,40,16,TextSub);
+            wakeField=SettingField(page,"Field_Wake","",-82);
+            SetRect(wakeField.GetComponent<RectTransform>(),TL,TL,new Vector2(112,-82),new Vector2(374,40),TL);
+            Label(page,"先说上方的唤醒词，再说「打开赛尔号」或直接提问。",22,128,612,36,15,TextSub);
+            appIndexText=Label(page,"正在读取应用列表…",22,224,612,42,15,TextSub);
             var refresh = MakeButton("VcAppRefresh", page, "刷新应用列表", new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(110, -188), new Vector2(160, 34));
+                new Vector2(534, -194), new Vector2(198, 42));
             refresh.onClick.AddListener(() =>
             {
                 if (bridge == null) return;
@@ -752,17 +732,18 @@ namespace MateEngine.Companion
             });
 
             var micTest = MakeButton("VcMicTest", page, "测试麦克风", new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(300, -188), new Vector2(140, 34));
+                new Vector2(121, -194), new Vector2(198, 42));
             micTest.onClick.AddListener(() =>
             {
                 var vc = MateEngine.VoiceControl.CompanionVoiceControl.Instance;
                 if (vc == null) { if (voiceCtlStatusText != null) voiceCtlStatusText.text = "组件未就绪"; return; }
+                if(!enableVoiceControl){ voiceCtlStatusText.text="请先开启麦克风语音控制";return; }
                 vc.TestMic();
                 if (voiceCtlStatusText != null) voiceCtlStatusText.text = "测试中：说一句话…";
             });
 
             var micSwitch = MakeButton("VcMicSwitch", page, "切换麦克风", new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(460, -188), new Vector2(140, 34));
+                new Vector2(328, -194), new Vector2(198, 42));
             micSwitch.onClick.AddListener(() =>
             {
                 var vc = MateEngine.VoiceControl.CompanionVoiceControl.Instance;
@@ -772,8 +753,8 @@ namespace MateEngine.Companion
                     voiceCtlStatusText.text = vc.ModeLabel + "（共 " + (vc.Devices.Length + 1) + " 个选项）";
             });
 
-            var save = MakeButton("SaveVoice", page, "保存语音设置", new Vector2(0.5f, 1), new Vector2(0.5f, 1),
-                new Vector2(0, -246), new Vector2(200, 40));
+            var save = MakeButton("SaveVoice", page, "保存唤醒词", new Vector2(0.5f, 1), new Vector2(0.5f, 1),
+                new Vector2(240, -102), new Vector2(132, 40));
             save.onClick.AddListener(() =>
             {
                 if (bridge == null) return;
@@ -793,10 +774,8 @@ namespace MateEngine.Companion
                 });
             });
 
-            voiceLastText = Text("VcLast", page, "", 12, TextAnchor.UpperLeft);
-            SetRect(voiceLastText.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(16, -300), new Vector2(-32, 140), new Vector2(0.5f, 1));
-            voiceLastText.color = TextSub;
+            var recent=Tile(page,"Recent",22,272,612,132,FieldBg);
+            voiceLastText=Label(recent,"",14,10,584,112,15,TextSub,TextAnchor.UpperLeft);
 
             if (bridge != null)
             {
@@ -824,36 +803,41 @@ namespace MateEngine.Companion
             var vc = MateEngine.VoiceControl.CompanionVoiceControl.Instance;
             string text = vc == null
                 ? "语音组件未就绪"
-                : "状态：" + vc.Status
-                  + "\n识别：" + (string.IsNullOrEmpty(vc.LastTranscript) ? "—" : vc.LastTranscript)
+                : "识别：" + (string.IsNullOrEmpty(vc.LastTranscript) ? "—" : vc.LastTranscript)
                   + "\n回复：" + (string.IsNullOrEmpty(vc.LastReply) ? "—" : vc.LastReply);
+            if(vc!=null && vc.Status!=previousMicStatus)
+            {
+                previousMicStatus=vc.Status;
+                voiceCtlStatusText.text=vc.Status;
+            }
             if (text == lastVoicePanelText) return;
             lastVoicePanelText = text;
             voiceLastText.text = text;
-            if (voiceCtlStatusText != null && vc != null) voiceCtlStatusText.text = vc.Status;
+
         }
 
         void BuildKeyPage(Transform page)
         {
-            var hint = Text("Hint", page, "选择厂商 → 粘贴密钥 → 保存并测试。密钥只写本机 .env，不上传。", 12, TextAnchor.MiddleLeft);
+            var hint = Text("Hint", page, "选择服务后填写密钥。密钥保存在本机，连接时会发送给所选服务。", 12, TextAnchor.MiddleLeft);
             SetRect(hint.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(14, -6), new Vector2(-28, 24), new Vector2(0.5f, 1));
+                new Vector2(0, -58), new Vector2(-44, 38), new Vector2(0.5f, 1));
             hint.color = TextSub;
 
-            // 厂商快捷按钮：两行四列
+            Label(page,"对话服务",22,16,612,38,18,Accent);
+            Label(page,"API 密钥",22,222,612,36,18,Accent);
             for (int i = 0; i < QuickIds.Length; i++)
             {
                 int row = i / 4, col = i % 4;
                 var b = MakeButton("Provider_" + QuickIds[i], page, QuickNames[i],
                     new Vector2(0, 1), new Vector2(0, 1),
-                    new Vector2(96 + col * 150, -44 - row * 48), new Vector2(140, 40));
+                    new Vector2(row==0?94+col*156:120+col*208,-126-row*54),new Vector2(row==0?140:192,40));
                 string pid = QuickIds[i];
                 b.onClick.AddListener(() => SelectProvider(pid));
                 providerButtons.Add(b);
             }
 
             var keyBg = Rect("KeyBg", page, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(0, -146), new Vector2(-28, 40), new Vector2(0.5f, 1));
+                new Vector2(0, -264), new Vector2(-44, 46), new Vector2(0.5f, 1));
             MakeImage(keyBg, FieldBg);
             keyInput = keyBg.gameObject.AddComponent<InputField>();
             keyInput.contentType = InputField.ContentType.Password;
@@ -866,12 +850,12 @@ namespace MateEngine.Companion
             keyInput.placeholder = kph;
 
             var saveTest = MakeButton("SaveAndTest", page, "保存并测试", new Vector2(0.5f, 1), new Vector2(0.5f, 1),
-                new Vector2(0, -204), new Vector2(220, 44));
+                new Vector2(222, -446), new Vector2(168, 44));
             saveTest.onClick.AddListener(SaveAndTest);
 
             keyStatus = Text("KeyStatus", page, "读取配置中…", 13, TextAnchor.UpperLeft);
             SetRect(keyStatus.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(14, -234), new Vector2(-28, 70), new Vector2(0, 1));
+                new Vector2(22, -330), new Vector2(-44, 84), new Vector2(0, 1));
             keyStatus.color = TextSub;
         }
 
@@ -879,30 +863,26 @@ namespace MateEngine.Companion
 
         void BuildPersonaPage(Transform page)
         {
-            var hint = Text("Hint", page, "修改后立即生效，用于后续对话；留空的必填项会被拒绝。性格/约束每行一条。", 12, TextAnchor.MiddleLeft);
-            SetRect(hint.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(14, -4), new Vector2(-28, 26), new Vector2(0.5f, 1));
-            hint.color = TextSub;
-
-            personaNameInput = PersonaField(page, "名称", -34, 30, false);
-            personaSystemInput = PersonaField(page, "角色背景", -70, 56, true);
-            personaStyleInput = PersonaField(page, "性格特征", -132, 56, true);
-            personaToneInput = PersonaField(page, "回复语气", -194, 30, false);
-            personaBoundsInput = PersonaField(page, "行为约束", -230, 56, true);
+            Label(page,"保存后用于后续对话。性格特征和行为约束每行填写一条。",22,6,612,38,15,TextSub);
+            personaNameInput = PersonaField(page, "名称", -50, 36, false);
+            personaSystemInput = PersonaField(page, "角色背景", -96, 72, true);
+            personaStyleInput = PersonaField(page, "性格特征", -178, 72, true);
+            personaToneInput = PersonaField(page, "回复语气", -260, 36, false);
+            personaBoundsInput = PersonaField(page, "行为约束", -306, 72, true);
 
             personaEditStatus = Text("PersonaStatus", page, "读取人设中…", 12, TextAnchor.MiddleLeft);
-            SetRect(personaEditStatus.rectTransform, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(14, -294), new Vector2(-28, 24), new Vector2(0.5f, 1));
+            SetRect(personaEditStatus.rectTransform,TL,TL,new Vector2(22,-386),new Vector2(612,42),TL);
+            personaEditStatus.verticalOverflow=VerticalWrapMode.Truncate;
             personaEditStatus.color = TextSub;
 
             var save = MakeButton("PersonaSave", page, "保存", new Vector2(0.5f, 0), new Vector2(0.5f, 0),
-                new Vector2(-184, 18), new Vector2(112, 36));
+                new Vector2(250, 38), new Vector2(112, 36));
             save.onClick.AddListener(SavePersonaEdit);
             var cancel = MakeButton("PersonaCancel", page, "取消修改", new Vector2(0.5f, 0), new Vector2(0.5f, 0),
-                new Vector2(-56, 18), new Vector2(112, 36));
+                new Vector2(126, 38), new Vector2(112, 36));
             cancel.onClick.AddListener(CancelPersonaEdit);
             var reset = MakeButton("PersonaReset", page, "恢复默认", new Vector2(0.5f, 0), new Vector2(0.5f, 0),
-                new Vector2(72, 18), new Vector2(112, 36));
+                new Vector2(-250, 38), new Vector2(112, 36));
             reset.onClick.AddListener(ResetPersonaEdit);
         }
 
@@ -911,16 +891,16 @@ namespace MateEngine.Companion
         {
             var lab = Text("Lab_" + label, page, label, 13, TextAnchor.MiddleLeft);
             SetRect(lab.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(4, y), new Vector2(78, h), new Vector2(0, 1));
+                new Vector2(22, y), new Vector2(88, h), new Vector2(0, 1));
             lab.color = TextMain;
 
             var bg = Rect("Field_" + label, page, new Vector2(0, 1), new Vector2(1, 1),
-                new Vector2(84, y), new Vector2(-96, h), new Vector2(0, 1));
+                new Vector2(112, y), new Vector2(-134, h), new Vector2(0, 1));
             MakeImage(bg, FieldBg);
             var f = bg.gameObject.AddComponent<InputField>();
             if (multi) f.lineType = InputField.LineType.MultiLineNewline;
-            var t = Text("Text", bg, "", multi ? 12 : 13, TextAnchor.UpperLeft);
-            Stretch(t.rectTransform, new Vector2(-12, -4));
+            var t = Text("Text", bg, "", 15, multi ? TextAnchor.UpperLeft : TextAnchor.MiddleLeft);
+            Stretch(t.rectTransform, new Vector2(-20, -10));
             f.textComponent = t;
             f.onValueChanged.AddListener(_ =>
             {
@@ -1069,20 +1049,25 @@ namespace MateEngine.Companion
 
         void SelectPage(int idx)
         {
+            heading.text=titles[idx];
             for (int i = 0; i < pages.Length; i++)
                 if (pages[i] != null) pages[i].SetActive(i == idx);
             for (int i = 0; i < tabButtons.Count; i++)
             {
                 var img = tabButtons[i].GetComponent<Image>();
                 if (img != null) img.color = i == idx ? TabActive : TabIdle;
+                tabButtons[i].GetComponentInChildren<Text>().color=i==idx?Accent:TextSub;
             }
             // 切到人设页时刷新当前人设（每次进入都读，保证显示最新）
+            if(idx==4 && enableVoice) CheckSpeech();
             if (idx == 1 && inited) LoadPersonaForEdit();
         }
 
         void SelectProvider(string pid)
         {
+            if(selectedProvider!=pid) keyInput.text="";
             selectedProvider = pid;
+            keyInput.interactable=pid!="mock" && pid!="ollama";
             for (int i = 0; i < providerButtons.Count; i++)
             {
                 var img = providerButtons[i].GetComponent<Image>();
@@ -1098,7 +1083,7 @@ namespace MateEngine.Companion
         {
             string pid = selectedProvider;
             keyStatus.text = "保存配置中…";
-            bridge.SaveLlmConfig(pid, keyInput.text, "", "", (ok, msg) =>
+            bridge.SaveLlmConfig(pid, pid=="mock" || pid=="ollama" ? "" : keyInput.text, "", "", (ok, msg) =>
             {
                 if (!ok) { keyStatus.text = "保存失败：" + msg; return; }
                 keyInput.text = ""; // 不在内存里留密钥
@@ -1121,7 +1106,6 @@ namespace MateEngine.Companion
                     return;
                 }
                 string pid = cfg.providers.Any(p => p.id == cfg.provider) ? cfg.provider : "mock";
-                selectedProvider = pid;
                 SelectProvider(pid);
                 RefreshKeyState(cfg);
             });
@@ -1141,10 +1125,13 @@ namespace MateEngine.Companion
             bridge.LoadPersonas(ids =>
             {
                 personaIds = ids;
+                foreach(var arrow in new[]{"PersonaPrev","PersonaNext"})
+                    pages[0].transform.Find(arrow).gameObject.SetActive(ids.Count>1);
+                personaLabel.rectTransform.anchoredPosition=new Vector2(ids.Count>1?170:96,-24);
                 personaIndex = ids.IndexOf(bridge.personaId);
                 if (ids.Count==0) { statusText.text="人设列表暂不可用，请打开人设页重试"; return; }
                 if (personaLabel != null && personaIndex >= 0) personaLabel.text = bridge.DisplayName(ids[personaIndex]);
-                statusText.text = "本地服务已连接 · " + ids.Count + " 个人设";
+                statusText.text = "本地服务已连接";
             });
         }
 
@@ -1185,14 +1172,17 @@ namespace MateEngine.Companion
             });
         }
 
+        string[] defaultApps;
         void ApplyAppWatch()
         {
             if (AppStateWatcher.Instance != null)
             {
                 AppStateWatcher.Instance.enabledWatching = enableAppWatching;
                 var apps = settingsFields.ContainsKey("allowed_apps") ? settingsFields["allowed_apps"].text : "";
-                if (!string.IsNullOrEmpty(apps))
-                    AppStateWatcher.Instance.watchedApps = apps.Split(',');
+                var watcher=AppStateWatcher.Instance;
+                if(defaultApps==null)defaultApps=watcher.watchedApps;
+                var list=apps.Split(',').Select(a=>a.Trim()).Where(a=>a.Length>0).ToArray();
+                watcher.watchedApps=list.Length>0?list:defaultApps;
             }
         }
 
@@ -1248,13 +1238,21 @@ namespace MateEngine.Companion
             }
             var sink = CompanionVoiceSink.GetOrCreate(voiceGatewayUrl);
             bridge.SetVoiceSink(sink);
+            CheckSpeech();
+        }
+
+        void CheckSpeech()
+        {
+            var sink=CompanionVoiceSink.Instance;
+            if(!sink)return;
             if (voiceStatusText != null) voiceStatusText.text = "正在检测语音服务…";
             sink.ProbeHealth((ok, body) =>
             {
-                if (voiceStatusText == null) return;
+                if (voiceStatusText == null || !enableVoice) return;
+                Debug.Log("[SpeechCheck] online="+ok);
                 voiceStatusText.text = ok
-                    ? "语音在线 · 聊天/点击/App 反应可朗读"
-                    : "语音服务离线：请运行 run-voice.bat 与 run-tts.bat";
+                    ? "语音在线，可朗读聊天和互动内容"
+                    : "语音服务离线，请检查本地语音服务";
             });
         }
 
@@ -1286,12 +1284,10 @@ namespace MateEngine.Companion
             {
                 var t = authButton.GetComponentInChildren<Text>();
                 if (t != null)
-                    t.text = s == AppListAuthState.Authorized ? "拒绝读取"
+                    t.text = s == AppListAuthState.Authorized ? "撤销授权"
                            : s == AppListAuthState.Denied ? "重新授权"
                            : s == AppListAuthState.Unavailable ? "重试检测" : "授权读取";
             }
-            if (reactionStatusText != null)
-                reactionStatusText.text = w.enableReaction ? "反应已开启" : "反应已关闭";
         }
 
         void OnAuthButton()
@@ -1499,6 +1495,8 @@ namespace MateEngine.Companion
         {
             var img = r.gameObject.AddComponent<Image>();
             img.color = color;
+            img.sprite=roundSprite;
+            img.type=Image.Type.Sliced;
             return img;
         }
 
@@ -1508,7 +1506,7 @@ namespace MateEngine.Companion
             go.transform.SetParent(parent, false);
             var t = go.GetComponent<Text>();
             t.font = font;
-            t.fontSize = size;
+            t.fontSize = Mathf.Max(15,size);
             t.alignment = align;
             t.text = content;
             t.color = TextMain;
@@ -1530,6 +1528,12 @@ namespace MateEngine.Companion
             var t = Text("Label", r, label, 16, TextAnchor.MiddleCenter);
             Stretch(t.rectTransform);
             t.color = TextMain;
+            if(name=="SaveVoice" || name=="SaveSettings" || name=="PersonaSave" || name=="SaveAndTest" || name=="Send")
+            {
+                img.color=Accent;
+                t.color=CardBg;
+                t.fontStyle=FontStyle.Bold;
+            }
             return b;
         }
 
@@ -1540,33 +1544,9 @@ namespace MateEngine.Companion
             MakeImage(bg, FieldBg);
             var f = bg.gameObject.AddComponent<InputField>();
             var t = Text("Text", bg, "", 13, TextAnchor.MiddleLeft);
-            Stretch(t.rectTransform, new Vector2(-12, -4));
+            Stretch(t.rectTransform, new Vector2(-20, -10));
             f.textComponent = t;
             return f;
-        }
-
-        /// <summary>与 Checkbox 同款，但可指定左侧 x，用于复用设置页右侧空白区。</summary>
-        Toggle CheckboxAt(Transform parent, string label, bool value, float x, float y, float labelWidth, Action<bool> onChange)
-        {
-            var box = Rect("CbV_" + label, parent, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(x, y), new Vector2(22, 22), new Vector2(0.5f, 0.5f));
-            var img = MakeImage(box, value ? BtnActive : FieldBg);
-            var toggle = box.gameObject.AddComponent<Toggle>();
-            var check = Text("Check", box, value ? "✓" : "", 14, TextAnchor.MiddleCenter);
-            Stretch(check.rectTransform);
-            toggle.graphic = check;
-            toggle.isOn = value;
-            toggle.onValueChanged.AddListener(v =>
-            {
-                check.text = v ? "✓" : "";
-                img.color = v ? BtnActive : FieldBg;
-                onChange(v);
-            });
-            var lab = Text("Lab", parent, label, 13, TextAnchor.MiddleLeft);
-            SetRect(lab.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(x + 24, y), new Vector2(labelWidth, 26), new Vector2(0, 0.5f));
-            lab.color = TextMain;
-            return toggle;
         }
 
         /// <summary>标题栏拖动把手：把面板挪到不挡角色的位置，位置持久化。</summary>
@@ -1593,7 +1573,7 @@ namespace MateEngine.Companion
                 if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
                         target.parent as RectTransform, e.position, cam, out Vector2 local))
                 {
-                    target.anchoredPosition = local + grabOffset;
+                    target.anchoredPosition = Constrain(target,local + grabOffset);
                     PlayerPrefs.SetFloat("companion.cardX", target.anchoredPosition.x);
                     PlayerPrefs.SetFloat("companion.cardY", target.anchoredPosition.y);
                     PlayerPrefs.Save();
@@ -1601,27 +1581,5 @@ namespace MateEngine.Companion
             }
         }
 
-        Toggle Checkbox(Transform parent, string label, bool value, float y, Action<bool> onChange)
-        {
-            var box = Rect("Cb_" + label, parent, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(28, y), new Vector2(22, 22), new Vector2(0.5f, 0.5f));
-            var img = MakeImage(box, value ? BtnActive : FieldBg);
-            var toggle = box.gameObject.AddComponent<Toggle>();
-            var check = Text("Check", box, value ? "✓" : "", 14, TextAnchor.MiddleCenter);
-            Stretch(check.rectTransform);
-            toggle.graphic = check;
-            toggle.isOn = value;
-            toggle.onValueChanged.AddListener(v =>
-            {
-                check.text = v ? "✓" : "";
-                img.color = v ? BtnActive : FieldBg;
-                onChange(v);
-            });
-            var lab = Text("Lab", parent, label, 13, TextAnchor.MiddleLeft);
-            SetRect(lab.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(52, y), new Vector2(260, 26), new Vector2(0, 0.5f));
-            lab.color = TextMain;
-            return toggle;
-        }
     }
 }

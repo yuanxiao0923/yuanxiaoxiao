@@ -517,6 +517,12 @@ async def api_voice_io_stop(x_api_key: str | None = Header(None)):
     return voice_io.stop()
 
 
+@app.get("/api/voice/io/caption")
+async def api_voice_caption(x_api_key: str | None = Header(None)):
+    _auth(x_api_key)
+    return voice_io.caption()
+
+
 @app.get("/api/voice/io/status")
 async def api_voice_io_status(x_api_key: str | None = Header(None)):
     _auth(x_api_key)

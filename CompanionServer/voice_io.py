@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from io import BytesIO
 from typing import Any
@@ -225,7 +226,20 @@ def _wav_to_float(data: bytes) -> tuple[np.ndarray, int]:
     return a, rate
 
 
-def _play_sentences(response, started: float) -> bool:
+_caption = {"seq": 0, "text": "", "ms": 0}
+
+
+def caption():
+    with _lock:
+        return dict(_caption)
+
+
+def _show_caption(text, ms=0):
+    with _lock:
+        _caption.update(seq=_caption["seq"] + 1, text=text, ms=ms)
+
+
+def _play_sentences(response, started: float, text="") -> bool:
     import sounddevice as sd
     from contextlib import ExitStack
     pending = bytearray()
@@ -245,6 +259,7 @@ def _play_sentences(response, started: float) -> bool:
                 del pending[:44]
                 output = stack.enter_context(sd.RawOutputStream(
                     samplerate=rate, channels=1, dtype="int16"))
+                _show_caption(text)
                 log.info("TTS first PCM %.0f ms", (time.monotonic()-started)*1000)
             # Network boundaries do not necessarily align with PCM samples.
             count = len(pending) // 2 * 2
@@ -256,18 +271,25 @@ def _play_sentences(response, started: float) -> bool:
     return output is not None and not pending and not _restart.is_set()
 
 
-def _speak(text: str) -> bool:
+def _speak(text: str, *, ready=None, after=None, hold=False) -> bool:
     """调 8765 网关合成，然后用 sounddevice 播放（播放期间不采集）。"""
-    if not text:
-        return False
     try:
+        if not text or _restart.is_set():
+            return False
         started = time.monotonic()
         _set("speaking")
         with httpx.stream("POST", "http://127.0.0.1:8765/tts",
                           data={"text": text, "speaker": "lazuli_v1"},
                           headers={"X-Mate-Stream": "1"}, timeout=120, trust_env=False) as r:
+            if ready is not None:
+                ready.set()
+            # Prefetch the tail during playback. Only one output stream may play.
+            if after is not None:
+                after.result()
+            if _restart.is_set():
+                return False
             if r.status_code == 200 and r.headers.get("X-Mate-Stream") == "1":
-                return _play_sentences(r, started)
+                return _play_sentences(r, started, text)
             data = r.read()
         if r.status_code != 200 or not data.startswith(b"RIFF"):
             log.warning("TTS 失败: %s", r.status_code)
@@ -278,14 +300,43 @@ def _speak(text: str) -> bool:
         import sounddevice as sd
         _set("speaking")
         sd.play(audio, rate)
+        _show_caption(text, round(1000 * len(audio) / rate))
         sd.wait()
         return not _restart.is_set()
     except Exception as e:
         log.warning("播放失败: %s", type(e).__name__)
         return False
     finally:
-        if not _restart.is_set():
+        if ready is not None:
+            ready.set()
+        if after is None or after.done():
+            _show_caption("")
+        if not hold and not _restart.is_set():
             _set("listening")
+
+
+def _respond(full, turn):
+    import asyncio
+    first = ""
+    future = None
+    ready = threading.Event()
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-first") as pool:
+        def start_phrase(phrase):
+            nonlocal first, future
+            if future is None and not _restart.is_set():
+                first = phrase
+                future = pool.submit(_speak, first, ready=ready, hold=True)
+
+        result = asyncio.run(voice_control.handle(full, voice_turn=turn, on_first=start_phrase))
+        if future is not None:
+            spoken = result.get("spoken") or ""
+            tail = spoken.removeprefix(first).strip()
+            if spoken.startswith(first) and any(ch.isalnum() for ch in tail):
+                ready.wait()
+                if not _restart.is_set():
+                    _speak(tail, after=future, hold=True)
+            future.result()
+    return result, future is not None
 
 
 def _pick_device(cfg: dict[str, Any]) -> int | None:
@@ -481,12 +532,60 @@ def _voice_turn():
             kernel.CloseHandle(handle)
 
 
+def _load_ack():
+    try:
+        with open(os.path.join(_BASE, "wake_yx1230.wav"), "rb") as f:
+            audio, rate = _wav_to_float(f.read())
+        if rate != 32000 or not 0 < len(audio) < 2 * rate:
+            return None
+        return audio * .55
+    except (OSError, wave.Error, EOFError):
+        log.warning("唤醒音不可用，仍可正常识别")
+        return None
+
+
+def _play_ack(audio):
+    try:
+        import sounddevice as sd
+        with sd.OutputStream(samplerate=32000, channels=1, dtype="float32") as output:
+            for pos in range(0, len(audio), 1600):
+                if _restart.is_set():
+                    break
+                output.write(audio[pos:pos+1600, None])
+    except Exception as exc:
+        log.warning("唤醒音播放失败: %s", type(exc).__name__)
+
+
+def _reduce_ack_echo(samples, ack):
+    # Align the known playback to the microphone. Never mute a fixed interval:
+    # speech beginning immediately after the keyword must remain available.
+    ref = ack[:(len(ack)//2)*2].reshape(-1, 2).mean(axis=1)
+    if len(samples) < len(ref) or not len(ref):
+        return
+    recording = samples[:len(ref) + SAMPLE_RATE//2]
+    size = 1 << (len(recording) + len(ref) - 1).bit_length()
+    corr = np.fft.irfft(np.fft.rfft(recording, size) * np.fft.rfft(ref[::-1], size), size)
+    scores = corr[len(ref)-1:len(recording)]
+    start = int(np.argmax(np.abs(scores)))
+    segment = samples[start:start+len(ref)]
+    power = float(ref @ ref)
+    if power and abs(scores[start]) > .16 * np.sqrt(power * (segment @ segment)):
+        segment -= ref * (scores[start] / power)
+
+
 def _on_wake(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: list[np.ndarray]) -> None:
     with _voice_turn():
-        _handle_turn(keyword, blocks, cfg, pre)
+        _show_caption("")
+        ack = cfg.get("_ack")
+        if ack is None:
+            _handle_turn(keyword, blocks, cfg, pre)
+            return
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="wake-voice") as pool:
+            future = pool.submit(_play_ack, ack)
+            _handle_turn(keyword, blocks, cfg, pre, future)
 
 
-def _handle_turn(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: list[np.ndarray]) -> None:
+def _handle_turn(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: list[np.ndarray], ack_job=None) -> None:
     """命中唤醒词后：录一段指令 → 识别 → 执行 → 朗读。"""
     _set("capturing", last_wake=keyword, last_text="", last_reply="")
     log.info("唤醒: %s", keyword)
@@ -498,6 +597,8 @@ def _handle_turn(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: li
     max_ms = int(float(cfg["max_command_seconds"]) * 1000)
     silence_limit = int(cfg["silence_ms"])
     grace_ms = int(cfg.get("grace_ms", 1500))
+    if ack_job is not None:
+        grace_ms += int(len(cfg["_ack"]) / 32)
     # 关键：预滚里必然有唤醒词本身，不能拿它当"用户已经在说指令"
     heard = False
     voiced_ms = 0
@@ -522,7 +623,7 @@ def _handle_turn(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: li
             voiced_ms += int(len(block) / SAMPLE_RATE * 1000)
         elif heard:
             silence_ms += int(len(block) / SAMPLE_RATE * 1000)
-            if silence_ms >= silence_limit:
+            if silence_ms >= silence_limit and (ack_job is None or captured_ms-pre_ms >= 100 + len(cfg["_ack"]) // 32):
                 break
         else:
             # 还没开始说指令：给 grace_ms 的等待窗口，说完唤醒词停顿一下很正常
@@ -537,12 +638,27 @@ def _handle_turn(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: li
         return
 
     audio = np.concatenate(collected)
+    if ack_job is not None:
+        ack_job.result()
+        if _restart.is_set():
+            return
+        captured = audio[sum(map(len, pre or [])):]
+        _reduce_ack_echo(captured, cfg["_ack"])
+        # Playback alone must not trigger an LLM query or an app command.
+        if len(captured) and np.max(np.abs(captured)) < .002:
+            _set("listening", last_text="")
+            return
     try:
         st = _asr.create_stream()
         st.accept_waveform(SAMPLE_RATE, audio)
         _asr.decode_stream(st)
         transcript = (st.result.text or "").strip()
         command = _strip_wake(transcript, keyword)
+        if ack_job is not None:
+            for echo in ("我在呢儿", "我在呢", "我在呐", "火灾呢"):
+                if command.startswith(echo):
+                    command = command[len(echo):]
+                    break
         if transcript.endswith(("?", "？")) and command:
             command += "？"
     except Exception as e:
@@ -561,8 +677,11 @@ def _handle_turn(keyword: str, blocks: queue.Queue, cfg: dict[str, Any], pre: li
 
     turn = {}
     try:
-        import asyncio
-        result = asyncio.run(voice_control.handle(full, voice_turn=turn))
+        result, played = _respond(full, turn)
+        if played:
+            if not _restart.is_set():
+                _set("listening", last_reply=result.get("spoken", ""))
+            return
     except Exception as e:
         log.warning("指令执行异常: %s", type(e).__name__)
         result = {"ok": False, "reason": "error", "spoken": "出了点问题。"}
@@ -588,6 +707,7 @@ def _listen(cfg: dict[str, Any], kws) -> None:
     import sounddevice as sd
     from collections import deque
 
+    cfg = dict(cfg, _ack=_load_ack())
     # 每次打开设备都使用独立队列，旧设备的残留帧不会进入新一轮识别。
     blocks = queue.Queue(maxsize=10*SAMPLE_RATE//WAKE_BLOCK)
 

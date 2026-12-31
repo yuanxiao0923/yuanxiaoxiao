@@ -115,17 +115,18 @@ namespace MateEngine.Companion
                     Debug.LogWarning("[CompanionVoice] TTS 无返回：请确认 run-voice.bat (8765) 与 run-tts.bat (9880) 已启动");
                     return;
                 }
-                _playRoutine = StartCoroutine(PlayWav(wav));
+                _playRoutine = StartCoroutine(PlayWav(wav, text));
             }));
         }
 
-        IEnumerator PlayWav(byte[] wav)
+        IEnumerator PlayWav(byte[] wav, string text)
         {
             AudioClip clip = WavUtility.ToAudioClip(wav, "companion_tts");
             if (clip == null) { Debug.LogWarning("[CompanionVoice] WAV 解析失败"); yield break; }
             ownedClip = clip;
             _source.clip = clip;
             _source.Play();
+            CompanionBridge.Instance?.ShowCaption(text,clip.length);
 
             if (driveLipSync)
             {
@@ -189,6 +190,7 @@ namespace MateEngine.Companion
             if (_source != null && _source.isPlaying) _source.Stop();
             if (ownedClip != null)
             {
+                CompanionBridge.Instance?.FinishCaption();
                 if (_source != null) _source.clip = null;
                 Destroy(ownedClip);
                 ownedClip = null;

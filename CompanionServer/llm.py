@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -166,6 +167,66 @@ async def generate(messages: list[dict[str, str]], provider: str | None = None) 
         "elapsed_ms": elapsed,
         **usage,
     }
+
+
+def _first_phrase(text):
+    letters = 0
+    for i, ch in enumerate(text):
+        letters += ch.isalnum()
+        if (letters >= 3 and ch in "。！？!?；;\n") or (letters >= 12 and ch in "，,"):
+            return text[:i + 1].strip()
+    return ""
+
+
+async def generate_voice(messages, max_chars, on_first):
+    """Only microphone chat may start playback before the full answer arrives."""
+    pid = config.LLM_PROVIDER.strip().lower()
+    if pid == "mock":
+        return await generate(messages)
+    base, model, key = _resolve(pid)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    payload = dict(model=model, messages=messages, stream=True,
+                   temperature=config.LLM_TEMPERATURE, max_tokens=config.LLM_MAX_TOKENS)
+    text = ""
+    sent = False
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(config.LLM_TIMEOUT, connect=10)) as client:
+            async with client.stream("POST", f"{base}/chat/completions",
+                                     headers=headers, json=payload) as r:
+                if r.status_code not in (400, 404, 405, 422):
+                    r.raise_for_status()
+                    if "application/json" in r.headers.get("content-type", ""):
+                        await r.aread()
+                        text = r.json()["choices"][0]["message"]["content"] or ""
+                    else:
+                        async for line in r.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            if not data:
+                                continue
+                            choices = json.loads(data).get("choices")
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            delta = choice.get("delta") or choice.get("message") or {}
+                            text = (text + (delta.get("content") or "")).lstrip()[:max_chars]
+                            if len(text) >= max_chars or choice.get("finish_reason"):
+                                break
+                            if not sent:
+                                phrase = _first_phrase(text)
+                                if phrase:
+                                    on_first(phrase)
+                                    sent = True
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        if not sent:
+            raise
+        log.warning("voice stream interrupted: %s", type(exc).__name__)
+    if not text.strip():
+        return await generate(messages)
+    return {"text": text.strip()[:max_chars], "provider": pid}
 
 
 async def test_connection(provider: str | None = None) -> dict[str, Any]:

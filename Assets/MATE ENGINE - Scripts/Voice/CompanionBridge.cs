@@ -50,6 +50,7 @@ namespace MateEngine.Companion
         {
             if (Instance != null && Instance != this) { Destroy(this); return; }
             Instance = this;
+            CaptionsEnabled = PlayerPrefs.GetInt(CaptionKey,1)!=0;
             voiceSink = new NullVoiceSink();
             voiceSink.VoiceSlot = voiceSlot;
         }
@@ -975,17 +976,101 @@ namespace MateEngine.Companion
             {
                 TurnVersion++;
                 wakeAt = Time.unscaledTime;
+                captionUntil = 0;
+                remoteSeq = -1;
+                nextCaptionPoll = 0;
                 var performance = MateEngine.Motion.CompanionPerformance.Instance;
                 if (performance) performance.AcknowledgeWake();
 
                 if (CompanionVoiceSink.Instance && CompanionVoiceSink.Instance.IsBusy)
                     CompanionVoiceSink.Instance.Stop();
             }
+            if (!active && voiceTurn && remoteCaption) FinishCaption();
             voiceTurn=active;
+            if (active && CaptionsEnabled && !checkingCaption && Time.unscaledTime >= nextCaptionPoll)
+            {
+                nextCaptionPoll = Time.unscaledTime + .10f;
+                int version = TurnVersion;
+                checkingCaption = true;
+                StartCoroutine(GetJson("/api/voice/io/caption", (ok,json,error) =>
+                {
+                    checkingCaption = false;
+                    if (!ok || !voiceTurn || version!=TurnVersion || !CaptionsEnabled) return;
+                    var data = MiniJson.AsDict(MiniJson.Parse(json));
+                    if (data==null) return;
+                    int seq = MiniJson.Int(data,"seq");
+                    if(seq==remoteSeq)return;
+                    remoteSeq = seq;
+                    string line = MiniJson.Str(data,"text");
+                    if(!string.IsNullOrWhiteSpace(line))
+                        ShowCaption(line, MiniJson.Int(data,"ms") / 1000f, true);
+                    else if(remoteCaption)FinishCaption();
+                }, 2));
+            }
             if (!appWired && AppStateWatcher.Instance != null) WireAppWatcher();
         }
 
-        // A local acknowledgement only. It never enters chat history, TTS or microphone input.
+        const string CaptionKey = "companion.speechCaptions";
+        public bool CaptionsEnabled { get; private set; }
+        bool checkingCaption, remoteCaption;
+        float captionUntil, captionAt, pageTime, nextCaptionPoll;
+        int remoteSeq = -1;
+        readonly List<string> captionPages = new List<string>();
+
+        public void SetCaptions(bool on)
+        {
+            CaptionsEnabled = on;
+            PlayerPrefs.SetInt(CaptionKey, on ? 1 : 0);
+            PlayerPrefs.Save();
+            if (!on)
+            {
+                captionUntil = 0;
+                wakeAt = float.NegativeInfinity;
+                remoteSeq = -1;
+            }
+        }
+
+        public void FinishCaption()
+        {
+            remoteCaption = false;
+            captionUntil = Mathf.Min(captionUntil, Time.unscaledTime+.55f);
+        }
+
+        public void ShowCaption(string line, float seconds, bool remote=false)
+        {
+            if (!CaptionsEnabled || string.IsNullOrWhiteSpace(line)) return;
+            wakeAt = float.NegativeInfinity;
+            captionAt = Time.unscaledTime;
+            remoteCaption = remote;
+            captionPages.Clear();
+            string text = line.Trim().Replace('<','＜').Replace('>','＞').Replace('\n',' ').Replace('\r',' ');
+            for (int start=0; start<text.Length;)
+            {
+                int end=Mathf.Min(text.Length,start+28);
+                if (end<text.Length)
+                {
+                    for(int i=end-1;i>=start+15;i--)
+                        if("，。！？、；,.!? ".IndexOf(text[i])>=0){end=i+1;break;}
+                    if(char.IsHighSurrogate(text[end-1]))end--;
+                }
+                string pageText=text.Substring(start,end-start);
+                if(pageText.Length>15)
+                {
+                    int middle=pageText.Length/2, split=middle;
+                    for(int j=Mathf.Max(1,pageText.Length-15);j<=15;j++)
+                        if("，。！？、；,.!? ".IndexOf(pageText[j-1])>=0 &&
+                           Mathf.Abs(j-middle)<=3) { split=j;break; }
+                    if(char.IsHighSurrogate(pageText[split-1]))split++;
+                    pageText=pageText.Insert(split,"\n");
+                }
+                captionPages.Add(pageText);
+                start=end;
+            }
+            float duration = seconds>0 ? seconds : Mathf.Max(1.5f,text.Length*.205f);
+            pageTime = Mathf.Max(.8f,duration/captionPages.Count);
+            captionUntil = captionAt+(remote ? 120f : duration+.55f);
+        }
+
         const float WakeSeconds = 1.65f;
         float wakeAt = float.NegativeInfinity;
         Texture2D wakePill;
@@ -1021,7 +1106,7 @@ namespace MateEngine.Companion
             wakeFont = Font.CreateDynamicFontFromOSFont(new[] {"Microsoft YaHei UI", "Microsoft YaHei", "SimHei"}, 22);
             wakeLabel = new GUIStyle(GUI.skin.label) {
                 font = wakeFont ? wakeFont : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"),
-                alignment = TextAnchor.MiddleCenter, padding = new RectOffset(), wordWrap = false
+                alignment = TextAnchor.MiddleCenter, padding = new RectOffset(), wordWrap = true
             };
             wakeLabel.normal.textColor = Color.white;
         }
@@ -1050,8 +1135,38 @@ namespace MateEngine.Companion
             return new Vector2(Screen.width*.5f, Screen.height*.22f);
         }
 
+        void DrawCaption()
+        {
+            if (!wakePill) PrepareWakeCue();
+            float elapsed = Time.unscaledTime-captionAt;
+            int page = Mathf.Min(captionPages.Count-1, (int)(elapsed/pageTime));
+            string line = captionPages[page];
+            float scale = Mathf.Clamp(Screen.height/1080f,.95f,2f);
+            float width = Mathf.Min(Screen.width-12, Mathf.Clamp(56+line.Length*21,160,374)*scale);
+            float height = (line.Length>15 ? 90 : 58)*scale;
+            var pos = WakePosition(scale);
+            pos.x += (pos.x<Screen.width*.5f?-1:1)*(width*.5f-76*scale);
+            float x = Mathf.Clamp(pos.x-width*.5f,6,Mathf.Max(6,Screen.width-width-6));
+            float y = Mathf.Clamp(pos.y-height*.5f,6,Mathf.Max(6,Screen.height-height-6));
+            var color=GUI.color;
+            int depth=GUI.depth;
+            GUI.depth=-1000;
+            GUI.color=new Color(1,1,1,Mathf.SmoothStep(0,1,(captionUntil-Time.unscaledTime)/.24f));
+            GUI.DrawTexture(new Rect(x,y,width,height),wakePill);
+            wakeLabel.fontSize=Mathf.RoundToInt(20*scale);
+            GUI.Label(new Rect(x+23*scale,y,width-46*scale,height),line,wakeLabel);
+            GUI.depth=depth;
+            GUI.color=color;
+        }
+
         void OnGUI()
         {
+            if(!CaptionsEnabled || Event.current.type!=EventType.Repaint)return;
+            if (Time.unscaledTime < captionUntil && captionPages.Count>0)
+            {
+                DrawCaption();
+                return;
+            }
             float elapsed = Time.unscaledTime-wakeAt;
             if (elapsed < 0 || elapsed >= WakeSeconds || Event.current.type != EventType.Repaint) return;
             if (!wakePill) PrepareWakeCue();
@@ -1508,3 +1623,4 @@ namespace MateEngine.Companion
         }
     }
 }
+

@@ -31,6 +31,31 @@ namespace MateEngine.Voice
         /// <summary>检查服务是否在线。</summary>
         public IEnumerator Health(Action<bool, string> callback)
         {
+            // Use the same direct loopback connection as speech synthesis.
+            if (Uri.TryCreate(Url("/health"), UriKind.Absolute, out var endpoint) &&
+                endpoint.Scheme == "http" && endpoint.Host == "127.0.0.1")
+            {
+                string key = apiKey;
+                var task = System.Threading.Tasks.Task.Run(() =>
+                {
+                    var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(endpoint);
+                    request.Proxy = null;
+                    request.AllowAutoRedirect = false;
+                    request.Timeout = request.ReadWriteTimeout = 5000;
+                    if (!string.IsNullOrEmpty(key)) request.Headers["X-API-Key"] = key;
+                    using (var response = (System.Net.HttpWebResponse)request.GetResponse())
+                    using (var reader = new System.IO.StreamReader(response.GetResponseStream()))
+                    {
+                        if (response.StatusCode != System.Net.HttpStatusCode.OK)
+                            throw new InvalidOperationException(response.StatusCode.ToString());
+                        return reader.ReadToEnd();
+                    }
+                });
+                while (!task.IsCompleted) yield return null;
+                if (task.IsFaulted) callback?.Invoke(false, task.Exception.GetBaseException().Message);
+                else callback?.Invoke(true, task.Result);
+                yield break;
+            }
             using (var req = UnityWebRequest.Get(Url("/health")))
             {
                 ApplyAuth(req);

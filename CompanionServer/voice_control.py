@@ -244,7 +244,7 @@ def _open_verb(rest: str) -> str:
 
 # ---------------- 查询 ----------------
 
-async def _ask_llm(question: str, max_chars: int) -> dict[str, Any]:
+async def _ask_llm(question: str, max_chars: int, on_first=None) -> dict[str, Any]:
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     system = persona.system_prompt(persona.load(config.DEFAULT_PERSONA)) + (
         "\n现在正用麦克风聊天。听到的是语音转写，可能没有标点。"
@@ -253,10 +253,14 @@ async def _ask_llm(question: str, max_chars: int) -> dict[str, Any]:
         f"\n当前时间：{now}"
     )
     try:
-        result = await llm.generate([
+        messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": question},
-        ])
+        ]
+        if on_first is None:
+            result = await llm.generate(messages)
+        else:
+            result = await llm.generate_voice(messages, max_chars, on_first)
     except Exception as e:
         return {"ok": False, "reason": "api_failed", "detail": type(e).__name__}
     text = str(result.get("text") or "").strip()
@@ -267,7 +271,7 @@ async def _ask_llm(question: str, max_chars: int) -> dict[str, Any]:
 
 # ---------------- 对外入口 ----------------
 
-async def handle(text: str, *, voice_turn: dict[str, Any] | None = None) -> dict[str, Any]:
+async def handle(text: str, *, voice_turn: dict[str, Any] | None = None, on_first=None) -> dict[str, Any]:
     """处理一句识别文本。返回 {ok, intent, spoken, detail, reason, ...}。"""
     global _LAST, _pending
     text = (text or "").strip()
@@ -352,7 +356,7 @@ async def handle(text: str, *, voice_turn: dict[str, Any] | None = None) -> dict
                     "spoken": "要打开哪个应用呀？", "detail": "", "wake": phrase, "text": text}
 
         if re.search(r"怎么|怎样|为什么|有什么|会不会|能干什么|是什么意思|教程|有什么用|了吗$|吗$|呢$", app_name):
-            answer = await _ask_llm(rest, int((cfg.get("query") or {}).get("llm_max_chars") or 240))
+            answer = await _ask_llm(rest, int((cfg.get("query") or {}).get("llm_max_chars") or 240), on_first)
             return {**answer, "intent": "query", "spoken": answer.get("text") or "暂时没查到。", "wake": phrase}
         if app_search._maintenance({"name": app_name}):
             return {"ok": False, "intent": "open_app", "reason": "maintenance",
@@ -414,7 +418,7 @@ async def handle(text: str, *, voice_turn: dict[str, Any] | None = None) -> dict
     # need the punctuation-free comparison form.
     start = text.lower().find(phrase.lower())
     question = text[start+len(phrase):].lstrip(" ，。！：、,.:!") if start >= 0 else rest
-    out = await _ask_llm(question or rest, max_chars)
+    out = await _ask_llm(question or rest, max_chars, on_first)
     if out.get("ok"):
         _LAST = {"at": time.time(), "intent": "query", "ok": True, "reason": "", "text": text}
         return {"ok": True, "intent": "query", "spoken": out.get("text", ""),
