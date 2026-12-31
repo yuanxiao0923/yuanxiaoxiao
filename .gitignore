@@ -51,3 +51,26 @@ Assets/StreamingAssets/
 /dist/
 /wheels/
 /player/
+
+# Keep local third-party imports, avatar and training material out of commits.
+/Assets/MATE ENGINE - Avatar*
+/Assets/ExportedModel*
+/Assets/UMotion*
+/Assets/DynamicBone*
+/Assets/QuQu*
+/Assets/[[]CooGee Works[]]*
+/Assets/MATE ENGINE - DLCs*
+/Assets/MATE ENGINE - VOICE PACKS*
+/Assets/MATE ENGINE - Sounds*
+/Assets/MATE ENGINE - Fonts*
+/Assets/noirunn*
+/Assets/이루아_IruaStore*
+/Assets/MATE ENGINE - Animations/U_MOTIONS*
+/Assets/StreamingAssets*
+/Assets/WSATestCertificate*
+/Assets/scene_registry.json*
+/Assets/Sync*
+/Assets/AddressableAssetsData/Windows/
+CompanionServer/voice_interactions.json
+*.bak-*
+/UnitySupportSources.tar.xz
