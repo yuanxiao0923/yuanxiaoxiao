@@ -6,6 +6,10 @@
 
 **下载前请确认用途。** 想试用对话和语音服务，可以下载 Windows 服务包。想在桌面显示角色，需要另外准备 Unity 客户端和有使用授权的角色。当前公开仓库不附带私人音色、角色模型或预编译客户端。
 
+## 语音模型与角色资源
+
+[元宵私有资源仓库 · yuanxiaoxiao-assets](https://github.com/yuanxiao0923/yuanxiaoxiao-assets) 用于单独管理语音识别模型、GPT-SoVITS 推理模型、微调权重和角色资源。仅已获授权的账号可访问，未获授权时 GitHub 可能显示 404。获取资源后请遵守各自的授权条款。公开工作流不会读取这个仓库，也不会将其中的文件打入发行包。
+
 ## 从哪里开始
 
 | 目标 | 入口 |
@@ -17,7 +21,7 @@
 
 ## 运行 Windows 服务
 
-1. 打开上方自动构建页面，选择一次成功的 main 构建，在 Artifacts 下下载 Yuanxiao 文件。解压外层包，再解压文件名以 `windows-x64-services.zip` 结尾的服务包。
+1. 打开上方自动构建页面，选择一次通过版本标签触发且成功完成打包的运行，在 Artifacts 下下载 Yuanxiao 文件。普通 main 提交只运行测试，没有下载包。解压外层包，再解压文件名以 `windows-x64-services.zip` 结尾的服务包。
 2. 安装 Python 3.12 x64，在解压目录双击 `install.cmd`。脚本使用随包提供的离线依赖，首次安装会生成 `CompanionServer/.env`。
 3. 编辑本机的 `.env`。先用 `LLM_PROVIDER=mock` 检查流程，或按[配置示例](CompanionServer/.env.example)填写自己的服务商和密钥。
 4. 双击 `start.cmd`，访问[对话服务健康检查](http://127.0.0.1:8766/health)和[语音网关健康检查](http://127.0.0.1:8765/health)。这两个接口可用后，还需要配置以下模型才能完成语音对话。
@@ -61,7 +65,16 @@ Set-Location CompanionServer
 
 ## 自动测试与打包
 
-在 [Actions](https://github.com/yuanxiao0923/yuanxiaoxiao/actions/workflows/ci-cd.yml) 查看运行结果。合并请求执行 Windows 语法检查、依赖检查和模拟设备回归测试。推送到 main、推送 v 开头的标签，或手动执行 Run workflow 时，测试通过后自动打包。下载页面底部的 Yuanxiao 构件，保留期为 14 天。只有推送版本标签（如 v1.0.0）才会创建 Release 草稿。正式发布需要仓库维护者审核。已有同名 Release 时不会覆盖。
+在 [Actions](https://github.com/yuanxiao0923/yuanxiaoxiao/actions/workflows/ci-cd.yml) 查看运行结果。合并请求、推送到 main 和手动运行只执行 CI，包括 Windows 语法检查、依赖检查和语音回归测试。
+
+**只有向 GitHub 推送以 v 开头的标签才会触发 CD。** 例如维护者在待发布的提交上运行以下命令。
+
+~~~powershell
+git tag v1.0.0
+git push origin refs/tags/v1.0.0
+~~~
+
+标签构建通过测试后才会打包，校验成功后上传 Artifacts（保留 14 天）并生成 GitHub Release 草稿。手动选择标签运行也不会触发 CD。正式发布由维护者审核，已有同名 Release 不会被覆盖。
 
 - source.zip 包含当前提交的源码，可直接浏览 Unity 文件，不包含本地导入的外部依赖。
 - windows-x64-services.zip 包含本地对话服务、语音网关、离线 Python 依赖和启动脚本。需要 Python 3.12 x64。安装说明见 [WINDOWS.md](ci/WINDOWS.md)。
